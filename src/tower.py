@@ -1,8 +1,8 @@
 """Print the timing tower at any lap, or replay the whole race in the terminal.
 
-  python tower.py 9987               final classification
-  python tower.py 9987 --lap 30      the moment the leader starts lap 30
-  python tower.py 9987 --replay      replay the race at 20x (Ctrl+C to stop)
+  python src/tower.py 9987               final classification
+  python src/tower.py 9987 --lap 30      the moment the leader starts lap 30
+  python src/tower.py 9987 --replay      replay the race at 20x (Ctrl+C to stop)
 """
 import argparse
 import time
