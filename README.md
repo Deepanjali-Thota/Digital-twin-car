@@ -4,7 +4,7 @@ The goal is to build a model which acts as a digital twin to an automobile using
 ## Setup
 
 ```
-pip install pandas numpy matplotlib httpx
+pip install -r requirements.txt
 ```
 
 ## Usage
