@@ -6,6 +6,7 @@
 """
 import argparse
 import time
+from pathlib import Path
 
 from race_state import Race, RaceState
 
@@ -56,8 +57,18 @@ def main():
     p.add_argument("--from-lap", type=int, default=1, help="lap to start the replay from")
     a = p.parse_args()
 
+    folder = Path("data") / a.session_key
+    if not (folder / "session.json").exists():
+        p.error(f"no race data in {folder}. Run from the repository root, and fetch the race first.")
+    if a.speed <= 0:
+        p.error("--speed must be greater than 0")
+
     print("Loading race data...")
-    race = Race(f"data/{a.session_key}")
+    race = Race(folder)
+
+    for name, lap in (("--lap", a.lap), ("--from-lap", a.from_lap)):
+        if lap is not None and not 1 <= lap <= race.total_laps:
+            p.error(f"{name} must be between 1 and {race.total_laps}")
 
     if a.replay:
         t, tick = race.time_at_lap(a.from_lap), 0.5
