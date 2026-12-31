@@ -119,6 +119,10 @@ function locate(x, y, i) {
   return best;
 }
 
+// The real pit lane: how far left of the track it runs at each point, and the wall between the two.
+const PIT = new Map(D.pit), PITWALL = new Map(D.pit.map(([i, d]) => [i, Math.sign(d) * (Math.abs(d) + ROAD - 2) / 2]));
+const inPits = at => PIT.has(at.i) && Math.abs(at.lat - PIT.get(at.i)) < 4.5;
+
 // ---------- the car ----------
 const CAR = { mass: 880, power: 740e3, drag: 0.95, downforce: 3.3, grip: 1.75, wheelbase: 3.6 };
 const car = {};
@@ -174,7 +178,7 @@ function step(input, dt) {
   const rate = input.analog ? 12 : feel.quick * (turning ? 3.4 - 1.6 * Math.min(1, car.v / 75) : 6);
   car.steer = ramp(car.steer, input.steer, rate, rate);
 
-  const off = Math.abs(car.at.lat) > ROAD + 1.5, g = 9.81, v = car.v;
+  const off = Math.abs(car.at.lat) > ROAD + 1.5 && !inPits(car.at), g = 9.81, v = car.v;
   const maxAcc = CAR.grip * tyreGrip() * (off ? 0.5 : 1) * (g + CAR.downforce * v * v / CAR.mass);   // all the tyres can give
   // Full steering asks for a little more than the tyres can give at this speed.
   const full = Math.min(Math.tan(0.35) / CAR.wheelbase, 1.12 * maxAcc / Math.max(v * v, 1));
@@ -198,11 +202,14 @@ function step(input, dt) {
   car.y += Math.sin(car.head) * car.v * dt;
 
   let at = locate(car.x, car.y, car.at.i);
-  if (Math.abs(at.lat) > WALL) {            // slide along the barrier
-    const [x, y] = side_(at, Math.sign(at.lat) * WALL), dir = Math.atan2(TAN[at.i][1], TAN[at.i][0]);
+  const wall = PITWALL.get(at.i), mySide = Math.sign(car.at.lat - PITWALL.get(car.at.i)) || 1;
+  const crossed = PITWALL.has(car.at.i) && wall !== undefined && (at.lat - wall) * mySide < 1.1;      // half a car's width
+  if (Math.abs(at.lat) > WALL || crossed) {            // slide along the barrier or the pit wall
+    const limit = crossed ? wall + 1.1 * mySide : Math.sign(at.lat) * WALL, out = Math.sign(at.lat - limit);
+    const [x, y] = side_(at, limit), dir = Math.atan2(TAN[at.i][1], TAN[at.i][0]);
     const angle = Math.atan2(Math.sin(car.head - dir), Math.cos(car.head - dir));
     car.x = x; car.y = y;
-    if (angle * at.lat > 0) { car.v = Math.max(0, car.v * Math.max(0, Math.cos(angle)) - 6 * dt); car.head -= angle * Math.min(1, 6 * dt); }
+    if (angle * out > 0) { car.v = Math.max(0, car.v * Math.max(0, Math.cos(angle)) - 6 * dt); car.head -= angle * Math.min(1, 6 * dt); }
     at = locate(x, y, at.i);
   }
   let ds = at.s - car.at.s;
@@ -239,7 +246,7 @@ function rivalAt(time) {
 // ---------- 3D: raw WebGL 2. World axes: x, height, -y. Cars: x forward, y up, z right, metres ----------
 const glc = $("gl"), gl = glc.getContext("webgl2", { antialias: true });
 if (!gl) { $("intro").textContent = "This browser cannot show 3D graphics (WebGL 2). Try Chrome or Edge."; throw new Error("no WebGL 2"); }
-const PLAIN = 0, ASPHALT = 1, GRASS = 2, PAINT = 3, LEAF = 4, CROWD = 5, SCREEN = 6, RUBBER = 7, GRAVEL = 8, STRIPE = 9;
+const PLAIN = 0, ASPHALT = 1, GRASS = 2, PAINT = 3, LEAF = 4, CROWD = 5, SCREEN = 6, RUBBER = 7, GRAVEL = 8, STRIPE = 9, CARBON_ = 10, PAINTED = 11, BOARD = 12, CLOTH = 13, MIRROR = 14;
 const rnd = (seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647)(7);
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -253,7 +260,12 @@ function mesh(pick) {
     (pick ? pick(a) : v).push(a[0], a[1], a[2], na[0], na[1], na[2], col[0], col[1], col[2], mat, b[0], b[1], b[2], nb[0], nb[1], nb[2], col[0], col[1], col[2], mat,
       c[0], c[1], c[2], nc[0], nc[1], nc[2], col[0], col[1], col[2], mat);
   };
-  return { v, tri, quad: (a, b, c, d, col, mat, na, nb, nc, nd) => { tri(a, b, c, col, mat, na, nb, nc); tri(a, c, d, col, mat, na, nc, nd); } };
+  const tri3 = (...t) => { const no = unit(cross(sub(t[1][0], t[0][0]), sub(t[2][0], t[0][0]))), out = pick ? pick(t[0][0]) : v; for (const [p, c] of t) out.push(...p, ...no, ...c, ASPHALT); };
+  const board = (a, b, c, d, u0, u1, row, mat = BOARD) => {       // a picture from a sheet: bottom left, bottom right, top right, top left
+    const no = unit(cross(sub(b, a), sub(d, a))), out = pick ? pick(a) : v, q = [[a, u0, row + 1], [b, u1, row + 1], [c, u1, row], [d, u0, row]];
+    for (const k of [0, 1, 2, 0, 2, 3]) out.push(...q[k][0], ...no, q[k][1], q[k][2], 0, mat);
+  };
+  return { v, tri, tri3, board, quad: (a, b, c, d, col, mat, na, nb, nc, nd) => { tri(a, b, c, col, mat, na, nb, nc); tri(a, c, d, col, mat, na, nc, nd); } };
 }
 // A smooth skin over rings of points; both ends are closed.
 function skin(m, rings, col, mat, caps = true) {
@@ -277,12 +289,13 @@ function tube(m, pts, r, col, mat = PLAIN, n = 10) {
     return [...Array(n).keys()].map(k => { const a = k * 2 * Math.PI / n, c = Math.cos(a) * q, s = Math.sin(a) * q; return [0, 1, 2].map(j => p[j] + u[j] * c + w[j] * s); });
   }), col, mat);
 }
-function ball(m, c, r, col, mat = PLAIN, n = 12, rows = 8) {
+function ball(m, c, r, col, mat = PLAIN, n = 12, rows = 8, lump = 0) {
+  const bump = [...Array(rows + 1)].map(() => [...Array(n)].map(() => 1 + lump * (rnd() - 0.5)));
   const p = (i, k) => { const a = i * Math.PI / rows, b = k * 2 * Math.PI / n; return [Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)]; };
-  const at = q => [c[0] + q[0] * r[0], c[1] + q[1] * r[1], c[2] + q[2] * r[2]], no = q => unit([q[0] / r[0], q[1] / r[1], q[2] / r[2]]);
+  const at = (q, i, k) => { const b = i === 0 || i === rows ? 1 : bump[i][k % n]; return [c[0] + q[0] * r[0] * b, c[1] + q[1] * r[1] * b, c[2] + q[2] * r[2] * b]; }, no = q => unit([q[0] / r[0], q[1] / r[1], q[2] / r[2]]);
   for (let i = 0; i < rows; i++) for (let k = 0; k < n; k++) {
-    const q = [p(i, k), p(i + 1, k), p(i + 1, k + 1), p(i, k + 1)];
-    m.quad(...q.map(at), col, mat, ...q.map(no));
+    const where = [[i, k], [i + 1, k], [i + 1, k + 1], [i, k + 1]], q = where.map(a => p(...a));
+    m.quad(...q.map((a, n2) => at(a, ...where[n2])), col, mat, ...q.map(no));
   }
 }
 function box(m, x0, x1, y0, y1, z0, z1, col, mat = PLAIN) {
@@ -307,25 +320,37 @@ function buildWorld() {
   const cuts = [-24, -15, -7.7, -6.7, -6.5, -2, 2, 6.5, 6.7, 7.7, 15, 24];
   const height = d => Math.abs(d) > 20 ? -0.4 : Math.abs(d) > 7 && Math.abs(d) < 8 ? 0.06 : 0;
   const far = [-WALL - 1, WALL + 1].map(d => T.map((_, i) => trackDist(...side(i, d))));      // how close other track is, at each barrier
-  const openAt = (e, i) => far[e][i] >= 21 && far[e][mod(i + 1)] >= 21;
+  // Tarmac carries its place on the road instead of a colour: metres across, metres along, and how tight the corner is.
+  const tarmac = (i, j, l, q, lift, lane = 0) => {
+    const at = (k, d, s) => [w(side(k, d), T[k][2] + lift), [d - lane, s, lane ? 1 : Math.min(0.9, 40 * Math.max(...[0, 6, 12, 18].map(a => Math.abs(CURVE[mod(k + a)]))))]];
+    const [a, b, c, d] = [at(i, l, S[i]), at(j, l, S[i + 1]), at(j, q, S[i + 1]), at(i, q, S[i])];
+    for (const t of [[a, b, c], [a, c, d]]) m.tri3(...t);
+  };
+  const pitSide = D.pit.length ? Math.sign(D.pit[0][1]) : 0, openAt = (e, i) => far[e][i] >= 21 && far[e][mod(i + 1)] >= 21;
   for (let i = 0; i < N; i++) {
     const j = mod(i + 1), za = T[i][2], zb = T[j][2], stripe = Math.floor(i / 5) % 2;
     const grass = stripe ? [0.29, 0.37, 0.17] : [0.26, 0.335, 0.15], bend = Math.max(...[-2, -1, 0, 1, 2].map(k => Math.abs(CURVE[mod(i + k)])));
-    const corner = bend > 0.006, white = [0.88, 0.88, 0.88], road = i === 0 ? white : [0.29, 0.29, 0.3], rubber = i === 0 ? white : [0.245, 0.245, 0.255];
+    const corner = bend > 0.006, white = [0.86, 0.86, 0.85];
     const kerb = corner ? (Math.floor(i / 1) % 2 ? [0.75, 0.07, 0.06] : white) : grass;
     const out = CURVE[i] > 0 ? 0 : 1, trap = e => bend > 0.009 && e === out;       // gravel on the outside of tight corners
-    const verge = e => trap(e) ? [[0.72, 0.62, 0.45], GRAVEL] : [grass, GRASS], g = [grass, GRASS], k = [kerb, corner ? PLAIN : GRASS], r = i === 0 ? PLAIN : ASPHALT;
-    const strips = [verge(0), corner ? verge(0) : g, k, [white, PLAIN], [road, r], [rubber, r], [road, r], [white, PLAIN], k, corner ? verge(1) : g, verge(1)];
-    strips.forEach(([col, mat], s) => {
+    const verge = e => trap(e) ? [[0.72, 0.62, 0.45], GRAVEL] : [grass, GRASS], g = [grass, GRASS], k = [kerb, corner ? PAINTED : GRASS];
+    const strips = [verge(0), corner ? verge(0) : g, k, [white, PAINTED], null, null, null, [white, PAINTED], k, corner ? verge(1) : g, verge(1)];
+    strips.forEach((strip, s) => {
       const l = cuts[s], q = cuts[s + 1];
+      if (!strip) return tarmac(i, j, l, q, 0);
+      const [col, mat] = strip;
       m.quad(w(side(i, l), za + height(l)), w(side(j, l), zb + height(l)), w(side(j, q), zb + height(q)), w(side(i, q), za + height(q)), col, mat);
     });
     [-1, 1].forEach((s, e) => {
-      if (!openAt(e, i)) return;
+      if (!openAt(e, i) || (PIT.has(i) && s === pitSide)) return;
       const at = (d, h) => [w(side(i, s * d), za + h), w(side(j, s * d), zb + h)], strip = (d0, h0, d1, h1, col, mat) => { const [a, b] = at(d0, h0), [c, d] = at(d1, h1); m.quad(a, b, d, c, col, mat); };
       strip(24, -0.4, 40, -2.4, grass, GRASS);
       const wall = Math.floor(i / 6) % 4, col = [[0.8, 0.8, 0.82], [0.08, 0.2, 0.5], [0.8, 0.8, 0.82], [0.62, 0.08, 0.08]][wall];
-      strip(24, -0.6, 24, 0.95, col); strip(24.35, -0.6, 24.35, 0.95, col); strip(24, 0.95, 24.35, 0.95, [0.85, 0.85, 0.85]);
+      strip(24, -0.6, 24, 0.95, col, PAINTED); strip(24.35, -0.6, 24.35, 0.95, col, PAINTED); strip(24, 0.95, 24.35, 0.95, [0.85, 0.85, 0.85], PAINTED);
+      if (!trap(e) && Math.floor(i / 6) % 3 === 1 && i % 6 < 4 && i + 1 < N) {      // signs on the barrier, readable from the track
+        const [lo, hi] = [at(23.96, 0.02), at(23.96, 0.93)], k = i % 6, [n, f] = s > 0 ? [0, 1] : [1, 0], u = s > 0 ? k / 4 : (3 - k) / 4;
+        m.board(lo[n], lo[f], hi[f], hi[n], u, u + 0.25, Math.floor(i / 18) % 4);
+      }
       for (const h of [1.5, 2.1, 2.7, 3.3]) strip(24.3, h, 24.3, h + 0.025, [0.5, 0.52, 0.55]);           // fence wires
       if (i % 2 === 0) { const p = w(side(i, s * 24.3), za); box(m, p[0] - 0.05, p[0] + 0.05, p[1], p[1] + 3.4, p[2] - 0.05, p[2] + 0.05, [0.45, 0.47, 0.5]); }
       if (trap(e) && i % 1 === 0) for (const f of [0, 0.33, 0.66]) {                                     // tyre wall
@@ -334,6 +359,32 @@ function buildWorld() {
       }
     });
   }
+  // Pit lane, pit wall and garages, along the real pit lane
+  const inLine = ([i, a], q, h) => w(side(i, a + pitSide * q), T[i][2] + h);
+  D.pit.forEach((here, n) => {
+    const next = D.pit[n + 1]; if (!next) return;
+    const [i, a] = here, [j, b] = next, wallAt = [PITWALL.get(i), PITWALL.get(j)], put = (q, h) => [inLine(here, q, h), inLine(next, q, h)];
+    const band = (q0, h0, q1, h1, col, mat) => { const [p, r2] = put(q0, h0), [c, d2] = put(q1, h1); m.quad(p, r2, d2, c, col, mat); };
+    const lane = (q0, q1, lift) => { const v = (k, q) => [inLine(k, q, lift), [q, S[k[0]], 1]], c = [v(here, q0), v(next, q0), v(next, q1), v(here, q1)]; for (const t of [[c[0], c[1], c[2]], [c[0], c[2], c[3]]]) m.tri3(...t); };
+    lane(-3.4, 7.4, 0.03); band(3.0, 0.045, 3.15, 0.045, [0.85, 0.85, 0.85], PAINTED);
+    const wallPts = (h, k) => [w(side(i, wallAt[0] + pitSide * k), T[i][2] + h), w(side(j, wallAt[1] + pitSide * k), T[j][2] + h)];
+    for (const k of [-0.15, 0.15]) { const [p, r2] = wallPts(0, k), [c, d2] = wallPts(1.1, k); m.quad(p, r2, d2, c, Math.floor(n / 3) % 2 ? [0.85, 0.85, 0.85] : [0.62, 0.08, 0.08], PAINTED); }
+    { const [p, r2] = wallPts(1.1, -0.15), [c, d2] = wallPts(1.1, 0.15); m.quad(p, r2, d2, c, [0.8, 0.8, 0.8], PAINTED); }
+    if (n % 2 === 0) { const [p] = wallPts(0, 0); box(m, p[0] - 0.04, p[0] + 0.04, p[1], p[1] + 2.8, p[2] - 0.04, p[2] + 0.04, [0.45, 0.47, 0.5]); }
+    const far2 = side(i, a + pitSide * 22), room = n > 8 && n < D.pit.length - 9 && Math.abs(a) > 14 && Math.abs(b) > 14 && trackDist(...far2) > 24;
+    if (room) {           // garages: door openings below, windows and a terrace above
+      const door = n % 3 !== 0, grey = [0.78, 0.79, 0.8];
+      band(7.4, 0, 7.4, 3.6, door ? [0.09, 0.1, 0.12] : grey, PAINTED); if (door) band(7.38, 2.9, 7.38, 3.6, [[0.6, 0.07, 0.07], [0.06, 0.16, 0.45], [0.75, 0.4, 0.05], [0.05, 0.35, 0.3]][Math.floor(n / 3) % 4], PAINTED);
+      band(6.2, 3.7, 7.4, 3.7, grey); band(6.2, 3.7, 6.2, 4.7, [0.86, 0.87, 0.88], PAINTED); band(8.6, 3.7, 8.6, 7.4, [0.16, 0.22, 0.28], PAINT); band(8.55, 5.3, 8.55, 5.5, grey);
+      band(6.6, 7.5, 21, 7.9, [0.7, 0.71, 0.72]); band(6.6, 7.1, 6.6, 7.6, [0.62, 0.08, 0.08], PAINTED); band(21, -3, 21, 7.9, grey);
+    } else { band(7.4, 0.02, 7.4, 1.0, [0.8, 0.8, 0.82], PAINTED); band(7.4, 1, 9, 0.3, [0.28, 0.35, 0.15], GRASS); band(9, 0.3, 24, -2.4, [0.28, 0.35, 0.15], GRASS); }
+  });
+  // Painted boxes where the cars really stood on the grid
+  D.grid.forEach((i, n) => {
+    const k = i, c = n % 2 ? 2.4 : -2.4, f = q => { const a = side(mod(k + (q > 0 ? 1 : 0)), 0), t = TAN[k], o = side(k, 0); return [o[0] + t[0] * q, o[1] + t[1] * q]; };
+    const at = (q, d2) => { const [x, y] = f(q); return [x - TAN[k][1] * d2, T[k][2] + 0.025, -(y + TAN[k][0] * d2)]; }, bar = (q0, q1, d0, d1) => m.quad(at(q0, d0), at(q1, d0), at(q1, d1), at(q0, d1), [0.9, 0.9, 0.9], PAINTED);
+    bar(2.6, 2.8, c - 1.3, c + 1.3); bar(1.2, 2.8, c - 1.3, c - 1.15); bar(1.2, 2.8, c + 1.15, c + 1.3);
+  });
   // Brake markers 150, 100 and 50 m before each slow corner
   for (let i = 0; i < N; i++) {
     if (Math.abs(CURVE[i]) < 0.012 || [...Array(40).keys()].some(k => Math.abs(CURVE[mod(i - 1 - k)]) >= 0.012)) continue;
@@ -363,6 +414,7 @@ function buildWorld() {
   const stand = (i, e) => {
     const s = e ? 1 : -1, d = s * 31, long = 26;
     if (stands.some(q => Math.hypot(q[0] - side(i, d)[0], q[1] - side(i, d)[1]) < 70)) return;
+    if (s === pitSide && [-7, 0, 7].some(k => PIT.has(mod(i + k)))) return;
     for (const along of [-long, 0, long]) for (const back of [28, 45, 58]) {
       const p = side(i, s * back), q = [p[0] + TAN[i][0] * along, p[1] + TAN[i][1] * along]; if (trackDist(...q) < back - 5) return;
     }
@@ -399,7 +451,7 @@ function buildWorld() {
     if (h(a, b)[1] > 42 && rnd() < (h(a, b)[1] > 150 ? 0.4 : 0.28)) {
       const fx = rnd() * 0.6, fz = rnd() * 0.6, c = p(0, 0), x = c[0] + fx * C, z = c[2] - fz * C;
       const y = h(a, b)[0] * (1 - fx) * (1 - fz) + h(a + 1, b)[0] * fx * (1 - fz) + h(a, b + 1)[0] * (1 - fx) * fz + h(a + 1, b + 1)[0] * fx * fz;
-      if (trackDist(x, -z) < 38 || stands.some(q => Math.hypot(q[0] - x, q[1] + z) < 48)) continue;
+      if (trackDist(x, -z) < 40 || stands.some(q => Math.hypot(q[0] - x, q[1] + z) < 48)) continue;
       tree(m, x, y, z);
     }
   }
@@ -426,8 +478,9 @@ function tree(m, x, y, z) {
   } else {                      // broad-leaved
     const col = [0.2 * g, 0.33 * g, 0.11 * g];
     tube(m, [[x, y - 1, z], [x, y + 4.5 * s, z]], 0.32 * s, bark, PLAIN, 5);
-    ball(m, [x, y + 6.5 * s, z], [3.4 * s, 3.3 * s, 3.4 * s], col, LEAF, 7, 5);
-    ball(m, [x + 1.8 * s, y + 5.2 * s, z + 1.2 * s], [2.3 * s, 2 * s, 2.3 * s], col, LEAF, 6, 4);
+    ball(m, [x, y + 6.5 * s, z], [3.4 * s, 3.3 * s, 3.4 * s], col, LEAF, 9, 6, 0.35);
+    ball(m, [x + 1.8 * s, y + 5.2 * s, z + 1.2 * s], [2.3 * s, 2 * s, 2.3 * s], col.map(v => v * 0.85), LEAF, 7, 5, 0.4);
+    ball(m, [x - 1.7 * s, y + 5.6 * s, z - 1.3 * s], [2 * s, 1.8 * s, 2 * s], col.map(v => v * 1.1), LEAF, 7, 5, 0.4);
   }
 }
 
@@ -444,8 +497,8 @@ function buildWheel(width) {
   return m.v;
 }
 function halo(m) {
-  tube(m, curvePts([[-0.85, 0.86, 0.36], [-0.6, 1.08, 0.38], [-0.2, 1.2, 0.36], [0.2, 1.235, 0.27], [0.45, 1.235, 0.12], [0.5, 1.235, 0], [0.45, 1.235, -0.12], [0.2, 1.235, -0.27], [-0.2, 1.2, -0.36], [-0.6, 1.08, -0.38], [-0.85, 0.86, -0.36]]), 0.03, CARBON, PAINT, 12);
-  tube(m, curvePts([[0.5, 1.225, 0], [0.62, 1.0, 0], [0.86, 0.7, 0]]), [...Array(13).keys()].map(k => 0.012 + k * 0.001), CARBON, PAINT, 12);
+  tube(m, curvePts([[-0.85, 0.86, 0.36], [-0.6, 1.08, 0.38], [-0.2, 1.2, 0.36], [0.2, 1.235, 0.27], [0.45, 1.235, 0.12], [0.5, 1.235, 0], [0.45, 1.235, -0.12], [0.2, 1.235, -0.27], [-0.2, 1.2, -0.36], [-0.6, 1.08, -0.38], [-0.85, 0.86, -0.36]]), 0.03, CARBON, CARBON_, 12);
+  tube(m, curvePts([[0.5, 1.225, 0], [0.62, 1.0, 0], [0.86, 0.7, 0]]), [...Array(13).keys()].map(k => 0.012 + k * 0.001), CARBON, CARBON_, 12);
 }
 function buildCar(col, whole) {
   const m = mesh(), trim = [0.85, 0.85, 0.85];
@@ -456,14 +509,14 @@ function buildCar(col, whole) {
     loft(m, [[2.35, 0.2, 0.42, 0.012, s * 0.5], [2.6, 0.15, 0.44, 0.016, s * 0.5], [2.85, 0.12, 0.44, 0.01, s * 0.5]], col, PAINT, 6, 12);
     loft(m, [[2.25, 0.27, 0.4, 0.01, s * 0.52], [2.42, 0.22, 0.4, 0.012, s * 0.52]], trim, PAINT, 6, 12);
     loft(m, [[2.2, 0.22, 0.012, 0.13, s * 0.96], [2.88, 0.18, 0.012, 0.09, s * 0.96]], col, PAINT, 6, 10);
-    for (const [x, y, z] of [[1.2, 0.58, 0.25], [2.0, 0.5, 0.15], [1.25, 0.36, 0.25], [2.0, 0.34, 0.13], [1.5, 0.56, 0.2]]) tube(m, [[x, y, s * z], [1.7, y > 0.45 ? 0.47 : 0.27, s * 0.68]], 0.014, CARBON, PAINT, 8);
+    for (const [x, y, z] of [[1.2, 0.58, 0.25], [2.0, 0.5, 0.15], [1.25, 0.36, 0.25], [2.0, 0.34, 0.13], [1.5, 0.56, 0.2]]) tube(m, [[x, y, s * z], [1.7, y > 0.45 ? 0.47 : 0.27, s * 0.68]], 0.014, CARBON, CARBON_, 8);
     loft(m, [[-1.0, 0.62, 0.09, 0.2, s * 0.36], [-0.4, 0.6, 0.085, 0.21, s * 0.375], [0.2, 0.575, 0.08, 0.2, s * 0.35], [0.6, 0.55, 0.07, 0.17, s * 0.27]], col, PAINT, 3, 20);
-    tube(m, curvePts([[-1.0, 0.83, s * 0.33], [-0.4, 0.825, s * 0.335], [0.2, 0.785, s * 0.31], [0.52, 0.73, s * 0.2], [0.6, 0.725, 0]]), 0.028, CARBON, PLAIN, 10);
+    tube(m, curvePts([[-1.0, 0.83, s * 0.33], [-0.4, 0.825, s * 0.335], [0.2, 0.785, s * 0.31], [0.52, 0.73, s * 0.2], [0.6, 0.725, 0]]), 0.028, CARBON, CLOTH, 10);
     loft(m, [[-2.0, 0.36, 0.12, 0.14, s * 0.35], [-1.2, 0.42, 0.24, 0.24, s * 0.56], [-0.3, 0.45, 0.27, 0.25, s * 0.62], [0.1, 0.47, 0.26, 0.21, s * 0.62]], col, PAINT, 4, 24);
     loft(m, [[0.1, 0.49, 0.22, 0.15, s * 0.62], [0.115, 0.49, 0.21, 0.14, s * 0.62]], [0.015, 0.015, 0.018], PLAIN, 4, 16);
-    tube(m, [[0.45, 0.68, s * 0.3], [0.5, 0.8, s * 0.6]], 0.01, CARBON, PAINT, 8);
+    tube(m, [[0.45, 0.68, s * 0.3], [0.5, 0.8, s * 0.6]], 0.01, CARBON, CARBON_, 8);
     loft(m, [[0.47, 0.82, 0.11, 0.045, s * 0.66], [0.56, 0.82, 0.1, 0.04, s * 0.66], [0.62, 0.82, 0.05, 0.02, s * 0.66]], col, PAINT, 4, 16);
-    loft(m, [[0.462, 0.82, 0.098, 0.035, s * 0.66], [0.468, 0.82, 0.098, 0.035, s * 0.66]], [0.45, 0.55, 0.65], PAINT, 4, 16);
+    { const z = s * 0.66, u = s > 0 ? 0.5 : 0; m.board([0.466, 0.787, z - 0.097], [0.466, 0.787, z + 0.097], [0.466, 0.853, z + 0.097], [0.466, 0.853, z - 0.097], u, u + 0.5, 0, MIRROR); }
   }
   box(m, -2.3, 0.9, 0.06, 0.1, -0.78, 0.78, CARBON);
   halo(m);
@@ -472,20 +525,23 @@ function buildCar(col, whole) {
     loft(m, [[-0.95, 0.4, 0.3, 0.2], [0.58, 0.4, 0.3, 0.2]], CARBON);
     ball(m, [-0.35, 0.86, 0], [0.16, 0.16, 0.14], [0.9, 0.85, 0.2], PAINT, 18, 12); ball(m, [-0.25, 0.87, 0], [0.09, 0.05, 0.12], [0.02, 0.02, 0.03], PAINT, 14, 8);
     loft(m, [[-2.75, 0.9, 0.5, 0.02], [-2.6, 0.87, 0.5, 0.03], [-2.4, 0.82, 0.5, 0.015]], col, PAINT, 6, 14); loft(m, [[-2.75, 0.96, 0.5, 0.05], [-2.7, 0.94, 0.5, 0.05]], trim, PAINT, 6, 14);
-    for (const s of [-1, 1]) loft(m, [[-2.8, 0.66, 0.012, 0.32, s * 0.51], [-2.35, 0.64, 0.012, 0.24, s * 0.51]], CARBON, PAINT, 6, 10);
+    for (const s of [-1, 1]) loft(m, [[-2.8, 0.66, 0.012, 0.32, s * 0.51], [-2.35, 0.64, 0.012, 0.24, s * 0.51]], CARBON, CARBON_, 6, 10);
     box(m, -2.62, -2.58, 0.4, 0.88, -0.03, 0.03, CARBON); box(m, -2.79, -2.77, 0.35, 0.45, -0.05, 0.05, [1, 0.02, 0.02]);
-    for (const s of [-1, 1]) for (const y of [0.32, 0.48]) tube(m, [[-1.75, y, 0.1 * s], [-1.8, y, 0.66 * s]], 0.016, CARBON, PAINT, 8);
+    for (const s of [-1, 1]) for (const y of [0.32, 0.48]) tube(m, [[-1.75, y, 0.1 * s], [-1.8, y, 0.66 * s]], 0.016, CARBON, CARBON_, 8);
   } else {
     box(m, -0.95, 0.6, 0.26, 0.3, -0.36, 0.36, [0.03, 0.03, 0.035]); box(m, 0.54, 0.57, 0.3, 0.7, -0.3, 0.3, [0.03, 0.03, 0.035]);
-    loft(m, [[-0.75, 0.52, 0.24, 0.2], [-0.45, 0.5, 0.22, 0.17], [-0.2, 0.42, 0.2, 0.1], [0.3, 0.42, 0.18, 0.08]], [0.55, 0.05, 0.06], PLAIN, 2.4, 20);   // your overalls
+    loft(m, [[-0.75, 0.52, 0.24, 0.2], [-0.45, 0.5, 0.22, 0.17], [-0.2, 0.42, 0.2, 0.1], [0.3, 0.42, 0.18, 0.08]], [0.55, 0.05, 0.06], CLOTH, 2.4, 20);   // your overalls
     tube(m, [[0.55, 0.7, 0], [0.4, 0.765, 0]], 0.03, CARBON);
+    tube(m, [[1.15, 0.68, 0], [1.15, 0.76, 0], [1.24, 0.775, 0]], 0.006, [0.5, 0.5, 0.52], PAINT, 8);                 // air speed probe
+    for (const s of [-1, 1]) for (let k = 0; k < 3; k++) tube(m, [[0.2 + k * 0.05, 0.68, s * 0.275], [0.2 + k * 0.05, 0.68, s * 0.262]], 0.011, [[0.8, 0.6, 0.05], [0.7, 0.05, 0.05], [0.1, 0.5, 0.15]][k], PAINT, 12);
+    for (const s of [-1, 1]) loft(m, [[-0.62, 0.8, 0.05, 0.1, s * 0.24], [-0.3, 0.8, 0.035, 0.075, s * 0.27]], [0.1, 0.1, 0.11], CLOTH, 3, 14);      // head rest
   }
   return m.v;
 }
 // Steering wheel with your gloves on it. x points away from you, y up, z right; centre at the hub.
 function buildHelm() {
   const m = mesh(), glove = [0.6, 0.05, 0.06], pad = [0.12, 0.12, 0.13];
-  loft(m, [[-0.012, 0, 0.118, 0.07], [-0.008, 0, 0.125, 0.077], [0.012, 0, 0.125, 0.077], [0.02, 0, 0.115, 0.068]], CARBON, PAINT, 5, 32);
+  loft(m, [[-0.012, 0, 0.118, 0.07], [-0.008, 0, 0.125, 0.077], [0.012, 0, 0.125, 0.077], [0.02, 0, 0.115, 0.068]], CARBON, CARBON_, 5, 32);
   m.quad([-0.0135, -0.043, -0.072], [-0.0135, -0.043, 0.072], [-0.0135, 0.062, 0.072], [-0.0135, 0.062, -0.072], [1, 1, 1], SCREEN);
   [[[0.85, 0.65, 0.02], 0.045], [[0.05, 0.3, 0.75], 0.015], [[0.05, 0.55, 0.15], -0.015], [[0.85, 0.85, 0.85], -0.045]].forEach(([col, y], k) => {
     for (const s of [-1, 1]) tube(m, [[-0.01, y, s * 0.095], [-0.02, y, s * 0.095]], 0.0085, s > 0 ? col : [[0.8, 0.05, 0.05], [0.85, 0.85, 0.85], [0.85, 0.4, 0.02], [0.05, 0.3, 0.75]][k], PAINT, 14);
@@ -495,15 +551,15 @@ function buildHelm() {
     tube(m, curvePts([[0, 0.066, s * 0.11], [-0.002, 0.075, s * 0.135], [-0.002, 0.03, s * 0.148], [-0.002, -0.03, s * 0.148], [-0.002, -0.075, s * 0.135], [0, -0.066, s * 0.11]]), 0.0155, [0.06, 0.06, 0.065], RUBBER, 12);
     box(m, 0.03, 0.034, -0.03, 0.03, s * 0.085 - 0.03, s * 0.085 + 0.03, [0.35, 0.35, 0.37], PAINT);
     // hand: back of the hand, four fingers wrapped round the grip, thumb on the front
-    ball(m, [-0.012, 0.002, s * 0.178], [0.026, 0.045, 0.028], glove, PLAIN, 16, 10);
+    ball(m, [-0.012, 0.002, s * 0.178], [0.026, 0.045, 0.028], glove, CLOTH, 16, 10);
     for (let f = 0; f < 4; f++) {
       const y = 0.034 - f * 0.0215;
-      tube(m, curvePts([[-0.012, y, s * 0.186], [0.014, y, s * 0.18], [0.027, y - 0.001, s * 0.158], [0.022, y - 0.002, s * 0.134], [0.006, y - 0.003, s * 0.126]], 4), 0.0112, glove, PLAIN, 10);
-      ball(m, [0.012, y, s * 0.182], [0.0125, 0.0115, 0.0125], pad, PLAIN, 10, 6);
+      tube(m, curvePts([[-0.012, y, s * 0.186], [0.014, y, s * 0.18], [0.027, y - 0.001, s * 0.158], [0.022, y - 0.002, s * 0.134], [0.006, y - 0.003, s * 0.126]], 4), 0.0112, glove, CLOTH, 10);
+      ball(m, [0.012, y, s * 0.182], [0.0125, 0.0115, 0.0125], pad, CLOTH, 10, 6);
     }
-    tube(m, curvePts([[-0.02, 0.012, s * 0.178], [-0.032, 0.033, s * 0.16], [-0.027, 0.05, s * 0.138], [-0.022, 0.054, s * 0.122]], 4), [...Array(13).keys()].map(k => 0.0135 - k * 0.0003), glove, PLAIN, 10);
-    ball(m, [-0.022, 0.054, s * 0.122], [0.0098, 0.0098, 0.0098], glove, PLAIN, 10, 6);
-    tube(m, [[-0.02, -0.02, s * 0.186], [-0.05, -0.05, s * 0.196]], [0.03, 0.031], pad, PLAIN, 14);
+    tube(m, curvePts([[-0.02, 0.012, s * 0.178], [-0.032, 0.033, s * 0.16], [-0.027, 0.05, s * 0.138], [-0.022, 0.054, s * 0.122]], 4), [...Array(13).keys()].map(k => 0.0135 - k * 0.0003), glove, CLOTH, 10);
+    ball(m, [-0.022, 0.054, s * 0.122], [0.0098, 0.0098, 0.0098], glove, CLOTH, 10, 6);
+    tube(m, [[-0.02, -0.02, s * 0.186], [-0.05, -0.05, s * 0.196]], [0.03, 0.031], pad, CLOTH, 14);
   }
   return m.v;
 }
@@ -538,39 +594,68 @@ const SCENE = program(`in vec3 p; in vec3 n; in vec3 c; in float mat; uniform ma
   void main() { vec4 q = model * vec4(p, 1.0); at = q.xyz; no = mat3(model) * n; col = c; local = p; kind = int(mat + 0.5);
     sa = lightA * vec4(at + normalize(no) * 0.004, 1.0); sb = lightB * q; gl_Position = view * q; }`,
 `in vec3 at, no, col, local; in vec4 sa, sb; flat in int kind; out vec4 o;
-  uniform vec3 eye; uniform bool own; uniform vec3 stripe; uniform sampler2DShadow mapA, mapB; uniform sampler2D dash;
+  uniform vec3 eye; uniform bool own; uniform float ground; uniform vec3 stripe; uniform sampler2DShadow mapA, mapB; uniform sampler2D dash, signs, rear;
   float lit(sampler2DShadow m, vec4 s, float bias) { vec3 q = s.xyz * 0.5 + 0.5; if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
     float t = 1.0 / float(textureSize(m, 0).x), v = 0.0; for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) v += texture(m, vec3(q.xy + vec2(i, j) * t, q.z - bias));
     vec2 e = smoothstep(0.42, 0.5, abs(q.xy - 0.5)); return mix(v / 9.0, 1.0, max(e.x, e.y)); }
-  void main() {
-    if (kind == 6) { o = texture(dash, vec2((local.z + 0.072) / 0.144, (0.062 - local.y) / 0.105)); return; }
+  vec3 rough(vec3 n, vec2 p, float k) { float a = noise(p), b = noise(p + vec2(0.35, 0.0)), c = noise(p + vec2(0.0, 0.35)); return normalize(n + vec3(a - b, 0.0, a - c) * k); }
+  void main() {      // alpha says how much speed may blur this spot: never your own car
+    float still = own ? 0.0 : 1.0;
+    if (kind == 6) { o = vec4(texture(dash, vec2((local.z + 0.072) / 0.144, (0.062 - local.y) / 0.105)).rgb, 0.0); return; }
+    if (kind == 14) { float side = step(0.5, col.x), u = fract(col.x * 1.9999); o = vec4(texture(rear, vec2((1.0 - u + side) * 0.5, 1.0 - col.y)).rgb * 0.92 + 0.02, 0.0); return; }
     vec3 ray = at - eye; float far = length(ray); ray /= far;
     vec3 n = normalize(no); if (dot(n, ray) > 0.0) n = -n;
-    vec3 base = pow(kind == 9 ? stripe : col, vec3(2.2)); float near = exp(-far / 35.0), mid = exp(-far / 160.0), gloss = 0.0, shine = 30.0;
-    if (kind == 1) { float g = noise(at.xz * 38.0), patches = fbm(at.xz * 0.09);
-      base *= 0.72 + 0.5 * patches + (g - 0.5) * 0.3 * near; base *= 1.0 - 0.25 * smoothstep(0.62, 0.7, noise(at.xz * vec2(0.6, 0.55))) * mid; gloss = 0.05; shine = 12.0; }
-    else if (kind == 2) { float g = fbm(at.xz * 9.0), big = fbm(at.xz * 0.05);
-      base *= 0.65 + 0.7 * big + (g - 0.5) * 1.1 * near + (noise(at.xz * 1.3) - 0.5) * 0.4 * mid; base = mix(base, base * vec3(1.45, 1.12, 0.7), smoothstep(0.45, 0.75, fbm(at.xz * 0.021 + 9.0))); }
-    else if (kind == 8) base *= 0.75 + 0.5 * noise(at.xz * 14.0) * near + 0.3 * noise(at.xz * 1.1);
-    else if (kind == 4) base *= 0.55 + 0.9 * noise(at.xz * 2.3 + at.y * 1.9) * mid + 0.45 * (1.0 - mid);
-    else if (kind == 5) { vec2 id = floor(at.xz * 1.7) + floor(at.y * 1.33) * 17.0; float r = hash(id), q = hash(id + 41.0);
-      base = r < 0.25 ? vec3(0.55, 0.03, 0.03) : r < 0.4 ? vec3(0.75, 0.6, 0.05) : r < 0.55 ? vec3(0.03, 0.09, 0.35) : r < 0.75 ? vec3(0.6) : vec3(0.08); base *= 0.5 + 0.7 * q; if (q < 0.12) base = vec3(0.12); }
-    else if (kind == 3) { gloss = 0.55; shine = 120.0; }
-    else if (kind == 7) { gloss = 0.07; shine = 8.0; base *= 0.85 + 0.3 * noise(local.xy * 60.0 + local.z * 40.0); }
-    float s = own ? lit(mapA, sa, 0.0015) : lit(mapB, sb, 0.0012);
-    float d = dot(n, sun); d = kind == 4 ? max(d * 0.6 + 0.4, 0.0) * 0.8 : max(d, 0.0);
-    vec3 c = base * (vec3(2.5, 2.25, 1.9) * d * s + mix(vec3(0.2, 0.2, 0.17), vec3(0.42, 0.52, 0.68), n.y * 0.5 + 0.5));
-    if (gloss > 0.0) { vec3 r = reflect(ray, n); float f = gloss * (0.12 + 0.88 * pow(1.0 - max(dot(-ray, n), 0.0), 4.0));
-      vec3 seen = r.y > 0.0 ? sky(r) : vec3(0.12, 0.13, 0.1); c = mix(c, seen, f * (kind == 3 ? 0.8 : 0.35)); c += vec3(2.0, 1.8, 1.5) * gloss * pow(max(dot(r, sun), 0.0), shine) * s; }
-    c = mix(sky(normalize(vec3(ray.x, 0.02, ray.z))), c, exp(-far / 2600.0));
-    o = vec4(film(c), 1.0); }`);
+    vec3 base = pow(kind == 9 ? stripe : col, vec3(2.2)); float near = exp(-far / 30.0), mid = exp(-far / 160.0), gloss = 0.0, shine = 30.0;
+    if (kind == 1) { float x = col.x, s = col.y, lane = step(0.95, col.z), corner = lane > 0.5 ? 0.0 : col.z, a = abs(x);
+      float g = noise(at.xz * 42.0), stone = noise(at.xz * 95.0), patches = fbm(at.xz * 0.07), dust = fbm(at.xz * 0.9);
+      base = mix(vec3(0.062, 0.062, 0.066), vec3(0.115, 0.113, 0.11), lane) * (0.75 + 0.5 * patches) * (1.0 + (g - 0.5) * 0.5 * near + (stone - 0.5) * 0.6 * exp(-far / 9.0));
+      float track = exp(-pow((a - 0.85) / 0.55, 2.0)) * (0.55 + 0.45 * noise(vec2(x * 4.0, s * 0.05))) + 0.45 * exp(-x * x / 5.0);
+      float skid = smoothstep(0.55, 0.8, noise(vec2(x * 7.0, s * 0.022))) * smoothstep(3.6, 0.4, a) * (0.25 + corner * 1.3);
+      base *= 1.0 - (1.0 - lane) * clamp(0.36 * track + 0.42 * skid, 0.0, 0.72);
+      base = mix(base, vec3(0.17, 0.155, 0.13), (1.0 - lane) * smoothstep(4.0, 6.5, a) * (0.15 + 0.4 * dust));
+      base *= 1.0 - 0.45 * mid * (smoothstep(0.05, 0.015, abs(x - 3.1)) + smoothstep(0.05, 0.015, abs(x + 2.9))) * step(0.3, noise(vec2(s * 0.1, x)));
+      if (lane < 0.5 && s < 0.9) base = mod(floor(x * 2.2) + floor(s / 0.45), 2.0) < 1.0 ? vec3(0.65) : vec3(0.03);
+      n = rough(n, at.xz * 24.0, 0.28 * near); gloss = 0.07 + 0.1 * track; shine = 10.0; }
+    else if (kind == 2) { float g = fbm(at.xz * 9.0), big = fbm(at.xz * 0.05), blade = noise(at.xz * vec2(60.0, 38.0));
+      base *= 0.62 + 0.7 * big + (g - 0.5) * 1.2 * near + (blade - 0.5) * 0.9 * exp(-far / 11.0) + (noise(at.xz * 1.3) - 0.5) * 0.45 * mid;
+      base = mix(base, base * vec3(1.5, 1.1, 0.65), smoothstep(0.42, 0.72, fbm(at.xz * 0.021 + 9.0))); base = mix(base, vec3(0.13, 0.1, 0.06), 0.55 * smoothstep(0.66, 0.78, fbm(at.xz * 0.35 + 4.0)) * mid);
+      n = rough(n, at.xz * 7.0, 0.7 * near); }
+    else if (kind == 8) { float a = noise(at.xz * 14.0), b = noise(at.xz * 31.0); base *= 0.6 + 0.45 * a * near + 0.4 * b * near + 0.35 * noise(at.xz * 1.1) + 0.2 * (1.0 - near); n = rough(n, at.xz * 12.0, 0.8 * near); }
+    else if (kind == 4) { float leaf = noise(at.xz * 3.1 + at.y * 2.7), fine = noise(at.xz * 9.0 - at.y * 8.0); if (far < 220.0 && abs(dot(n, ray)) < 0.42 * fine + 0.1 * leaf) discard;
+      base *= 0.45 + (0.7 * leaf + 0.45 * fine) * mid + 0.55 * (1.0 - mid); }
+    else if (kind == 5) { vec2 id = floor(at.xz * 1.7) + floor(at.y * 1.33) * 17.0; float a = hash(id), q = hash(id + 41.0), h = fract(at.y * 1.33);
+      base = a < 0.25 ? vec3(0.5, 0.03, 0.03) : a < 0.4 ? vec3(0.65, 0.5, 0.05) : a < 0.55 ? vec3(0.03, 0.08, 0.3) : a < 0.75 ? vec3(0.5) : vec3(0.07); base *= 0.5 + 0.7 * q;
+      vec2 c = fract(at.xz * 1.7) - 0.5; if (h > 0.62) base = length(c) < 0.33 ? vec3(0.38, 0.22, 0.15) * (0.4 + q) : vec3(0.05); if (q < 0.1) base = vec3(0.1); }
+    else if (kind == 3) { gloss = 0.55; shine = 140.0; base *= 0.94 + 0.12 * noise(local.xz * 900.0) * exp(-far / 2.0); }
+    else if (kind == 7) { gloss = 0.05; shine = 8.0; base *= 0.8 + 0.4 * noise(local.xy * 70.0 + local.z * 50.0) + 0.25 * noise(vec2(local.z * 40.0, atan(local.y, local.x) * 3.0)); }
+    else if (kind == 10) { vec2 p = vec2(local.z + local.x * 0.6, local.y + local.x * 0.8) * 150.0; float t = step(0.5, fract((floor(p.x) + floor(p.y)) * 0.25)), k = exp(-far / 1.6);
+      base = mix(vec3(0.02), mix(vec3(0.011), vec3(0.036), t), k); gloss = 0.4; shine = 70.0; }
+    else if (kind == 11) { float dirt = fbm(vec2(at.x + at.z, at.y * 2.0) * 1.1); base *= 0.68 + 0.42 * dirt; base = mix(base, vec3(0.1, 0.09, 0.075), 0.35 * smoothstep(0.55, 0.8, fbm(at.xz * 2.3)) * mid); gloss = 0.05; shine = 16.0; }
+    else if (kind == 12) base = pow(texture(signs, vec2(col.x, col.y * 0.25)).rgb, vec3(2.2)) * (0.8 + 0.25 * noise(at.xz * 3.0 + at.y));
+    else if (kind == 13) { float weave = noise(local.xy * 420.0 + local.z * 300.0), fold = noise(local.xy * vec2(26.0, 34.0) + local.z * 30.0); base *= 0.72 + 0.28 * weave + 0.3 * fold; base += base * 0.5 * pow(1.0 - max(dot(-ray, n), 0.0), 3.0); }
+    float s = own ? lit(mapA, sa, 0.0015) : lit(mapB, sb, 0.0012), d = dot(n, sun), hidden = own ? mix(0.28, 1.0, smoothstep(0.25, 0.85, at.y - ground)) : 1.0;
+    d = kind == 4 ? max(d * 0.6 + 0.4, 0.0) * 0.8 : max(d, 0.0);
+    vec3 c = base * (vec3(2.7, 2.35, 1.9) * d * s + hidden * mix(vec3(0.19, 0.18, 0.15), vec3(0.38, 0.49, 0.68), n.y * 0.5 + 0.5));
+    if (gloss > 0.0) { vec3 v = reflect(ray, n); float f = gloss * (0.12 + 0.88 * pow(1.0 - max(dot(-ray, n), 0.0), 4.0));
+      vec3 seen = mix(vec3(0.09, 0.1, 0.07), sky(v), smoothstep(-0.06, 0.05, v.y)); c = mix(c, seen, f * hidden * (kind == 3 || kind == 10 ? 0.8 : 0.35)); c += vec3(2.2, 1.95, 1.55) * gloss * pow(max(dot(v, sun), 0.0), shine) * s; }
+    c = mix(sky(normalize(vec3(ray.x, 0.02, ray.z))), c, exp(-far / 2400.0));
+    o = vec4(film(c), still); }`);
 const DEPTH = program(`in vec3 p; uniform mat4 light, model; void main() { gl_Position = light * model * vec4(p, 1.0); }`, `void main() {}`);
 const HEAVEN = program(`out vec2 q; void main() { q = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(q, 1.0, 1.0); }`,
 `in vec2 q; out vec4 o; uniform vec3 right, up, ahead; uniform vec2 span;
   void main() { vec3 d = normalize(ahead + right * q.x * span.x + up * q.y * span.y), c = sky(d);
     if (d.y > 0.0) { vec2 g = d.xz / (d.y + 0.12) * 1.3; float a = fbm(g), k = smoothstep(0.5, 0.78, a) * smoothstep(0.0, 0.14, d.y); float shade = fbm(g + sun.xz * 0.25);
       c = mix(c, mix(vec3(1.05, 1.03, 1.0), vec3(0.55, 0.61, 0.7), smoothstep(0.4, 0.8, shade)), k * 0.85); }
-    c += vec3(4.0, 3.5, 2.6) * smoothstep(0.9994, 0.9998, dot(d, sun)); o = vec4(film(c), 1.0); }`);
+    c += vec3(4.0, 3.5, 2.6) * smoothstep(0.9994, 0.9998, dot(d, sun)); o = vec4(film(c), 0.3); }`);
+// The finished picture: bright spots glow, the edges blur with speed and darken slightly, as through a lens.
+const FINISH = program(`out vec2 q; void main() { q = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0); gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0); }`,
+`in vec2 q; out vec4 o; uniform sampler2D picture; uniform vec2 centre; uniform float rush, tick;
+  void main() { vec4 here = texture(picture, q); vec3 c = here.rgb; vec2 away = q - centre;
+    if (here.a > 0.1 && rush > 0.01) { float w = 1.0, k = rush * smoothstep(0.08, 0.6, length(away)) * 0.05 * here.a, j = hash(gl_FragCoord.xy + tick);
+      for (int i = 1; i <= 7; i++) { vec4 t = textureLod(picture, q - away * k * (float(i) - j), 0.0); float a = step(0.28, t.a); c += t.rgb * a; w += a; } c /= w; }
+    vec3 glow = vec3(0.0); for (int i = 3; i <= 6; i++) { vec3 t = textureLod(picture, q, float(i)).rgb; glow += t * smoothstep(0.72, 1.0, max(t.r, max(t.g, t.b))); }
+    c += glow * 0.045; vec2 e = (q - 0.5) * vec2(1.0, 0.9); c *= 1.0 - 0.55 * smoothstep(0.35, 0.85, length(e)); c += (hash(gl_FragCoord.xy + tick * 7.0) - 0.5) * 0.018;
+    o = vec4(c, 1.0); }`);
 
 function upload(v) {
   const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
@@ -580,8 +665,8 @@ function upload(v) {
 }
 const hex = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
 const MY = [0.72, 0.04, 0.06];
-const arm = (() => { const m = mesh(); tube(m, [[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], [0.75, 0.95, 1.15], [0.55, 0.05, 0.06], PLAIN, 16); return upload(m.v); })();
-const MESH = { world: buildWorld().map(upload), me: upload(buildCar(MY, false)), rival: upload(buildCar(hex(D.rivalColour), true)), helm: upload(buildHelm()), arm, front: upload(buildWheel(0.32)), rear: upload(buildWheel(0.4)) };
+const arm = (() => { const m = mesh(); tube(m, [[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], [0.75, 0.95, 1.15], [0.55, 0.05, 0.06], CLOTH, 16); return upload(m.v); })();
+const MESH = { world: buildWorld().map(upload), me: upload(buildCar(MY, false)), rival: upload(buildCar(hex(D.rivalColour), true)), whole: upload(buildCar(MY, true)), helm: upload(buildHelm()), arm, front: upload(buildWheel(0.32)), rear: upload(buildWheel(0.4)) };
 
 const SUN = unit([0.5, 0.62, 0.42]);
 const shadowMap = size => {
@@ -595,6 +680,25 @@ function lightFrom(c, reach, deep, size) {
   const r = unit(cross([0, 1, 0], SUN)), u = cross(SUN, r), snap = v => Math.round(v / (2 * reach / size)) * (2 * reach / size), a = snap(dot(r, c)), b = snap(dot(u, c)), d = dot(SUN, c);
   return [r[0] / reach, u[0] / reach, -SUN[0] / deep, 0, r[1] / reach, u[1] / reach, -SUN[1] / deep, 0, r[2] / reach, u[2] / reach, -SUN[2] / deep, 0, -a / reach, -b / reach, d / deep, 1];
 }
+
+const picture = (w, h, mips) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, mips ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1, gl.RGBA8, w, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+const target = (w, h, samples, mips) => {      // somewhere to draw: smoothed edges first, then copied into a picture
+  const make = (point, format) => { const b = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, b); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, b); return b; };
+  const t = { w, h, mips, fb: gl.createFramebuffer(), out: gl.createFramebuffer(), tex: picture(w, h, mips) };
+  gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); t.buffers = [make(gl.COLOR_ATTACHMENT0, gl.RGBA8), make(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24)];
+  gl.bindFramebuffer(gl.FRAMEBUFFER, t.out); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0); return t;
+};
+const release = t => { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); gl.deleteFramebuffer(t.out); t.buffers.forEach(b => gl.deleteRenderbuffer(b)); };
+const copyOut = t => { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.out); gl.blitFramebuffer(0, 0, t.w, t.h, 0, 0, t.w, t.h, gl.COLOR_BUFFER_BIT, gl.NEAREST); };
+const REAR = target(1024, 176, 2, false);
+const signTex = (() => {
+  const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 1024; c.height = 512; x.textAlign = "center"; x.textBaseline = "middle"; x.font = "italic 900 96px system-ui";
+  [["IMOLA 2025", "#b3121a", "#fff"], ["DIGITAL TWIN", "#0d2350", "#fff"], ["LATE BRAKERS CLUB", "#f3f3f0", "#b3121a"], ["FLAT OUT", "#f2c500", "#15171b"]].forEach(([text, back, ink], k) => {
+    x.fillStyle = back; x.fillRect(0, k * 128, 1024, 128); x.fillStyle = ink; x.fillText(text, 512, k * 128 + 68, 980); });
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D); return t;
+})();
+let main = null, quality = 1, slow = 0.016, frames = 0;
 
 const mul = (a, b) => { const o = new Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; };
 const chain = (...m) => m.reduce(mul), point = (m, p) => [0, 1, 2].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
@@ -610,10 +714,26 @@ const slopeAt = i => { const a = T[mod(i - 2)], b = T[mod(i + 2)]; return Math.a
 const wheels = (base, steer, spin, rear) => [-0.82, 0.82].flatMap(z => [[MESH.front, chain(base, move(1.7, 0.36, z), yaw(steer), pitch(-spin))], ...(rear ? [[MESH.rear, chain(base, move(-1.8, 0.36, z), pitch(-spin))]] : [])]);
 function paint(prog, list) { for (const [part, model] of list) { gl.bindVertexArray(part.vao); gl.uniformMatrix4fv(prog.u.model, false, model); gl.drawArrays(gl.TRIANGLES, 0, part.n); } }
 
+// Which map tiles a camera can see
+function tilesSeen(view, eye, wide, reach) {
+  const ahead = [-view[2], -view[6], -view[10]];
+  return MESH.world.filter(t => { const d = sub(t.mid, eye), f = dot(d, ahead), o = Math.sqrt(Math.max(0, dot(d, d) - f * f)); return f > -t.r && f < reach + t.r && o - Math.max(f, 0) * wide < t.r * Math.hypot(1, wide); }).map(t => [t, IDENTITY]);
+}
+function scene(lensM, view, eye, spanX, spanY, own, other, reach = FAR) {
+  const row = k => [view[k], view[4 + k], view[8 + k]], u = SCENE.u;
+  gl.useProgram(SCENE.p); gl.uniformMatrix4fv(u.view, false, mul(lensM, view)); gl.uniform3fv(u.eye, eye);
+  gl.uniform1i(u.own, 1); gl.uniform3fv(u.stripe, TYRES[tyre.kind].colour); paint(SCENE, own);
+  gl.uniform1i(u.own, 0); gl.uniform3fv(u.stripe, (TYRES[D.rivalTyre] || TYRES.Medium).colour); paint(SCENE, other); paint(SCENE, tilesSeen(view, eye, Math.hypot(spanX, spanY), reach));
+  gl.useProgram(HEAVEN.p); gl.depthFunc(gl.LEQUAL); gl.uniform3fv(HEAVEN.u.right, row(0)); gl.uniform3fv(HEAVEN.u.up, row(1)); gl.uniform3fv(HEAVEN.u.ahead, row(2).map(v => -v)); gl.uniform2f(HEAVEN.u.span, spanX, spanY);
+  gl.uniform3fv(HEAVEN.u.sun, SUN); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+}
+
 let spin = 0, tilt = 0, nod = 0, shake = 0, ghostSpin = 0;
 const head = { yaw: 0, pitch: 0, lean: 0 };      // where the driver looks: left, up (radians) and left (metres)
 function draw(dt) {
-  const W = innerWidth, H = innerHeight, dpr = Math.min(devicePixelRatio || 1, 1.5), cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+  const W = innerWidth, H = innerHeight, sharp = Math.min(devicePixelRatio || 1, 1.5), smooth = cam.on ? 2 : 4,
+    dpr = quality * (cam.on ? Math.min(sharp, Math.sqrt(850000 / (W * H))) : sharp),      // a lighter picture with the webcam: drawing slows the hand tracker
+    cw = Math.round(W * dpr), ch = Math.round(H * dpr);
   if (glc.width !== cw || glc.height !== ch) { glc.width = cw; glc.height = ch; }
   const facing = Math.cos(car.head - Math.atan2(TAN[car.at.i][1], TAN[car.at.i][0]));
   tilt += (slopeAt(car.at.i) * facing - tilt) * Math.min(1, dt * 8);
@@ -633,25 +753,36 @@ function draw(dt) {
 
   // The view undoes, in order: the body, the eye position, the head turn, then turns +x to where WebGL looks.
   const view = chain(yaw(Math.PI / 2), pitch(0.075 - head.pitch - nod), yaw(-head.yaw), move(0.2, -1.0 - shake, head.lean), pitch(-tilt), yaw(-car.head), move(-car.x, -car.at.z, car.y));
-  const eye = point(body, [-0.2, 1.0, -head.lean]), right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]], ahead = [-view[2], -view[6], -view[10]];
-  const wide = Math.hypot(FOV, FOV * W / H), seen = MESH.world.filter(t => { const d = sub(t.mid, eye), f = dot(d, ahead), o = Math.sqrt(Math.max(0, dot(d, d) - f * f)); return f > -t.r && o - Math.max(f, 0) * wide < t.r * Math.hypot(1, wide); });
-
+  const eye = point(body, [-0.2, 1.0, -head.lean]);
   const focus = [car.x + Math.cos(car.head) * 65, car.at.z, -car.y - Math.sin(car.head) * 65];
   const lightA = lightFrom(point(body, [0.7, 0.5, 0]), 2.4, 6, NEAR_SHADOW.size), lightB = lightFrom(focus, 90, 220, FAR_SHADOW.size);
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.useProgram(DEPTH.p); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 3);
   for (const [map, light, list] of [[NEAR_SHADOW, lightA, mine], [FAR_SHADOW, lightB, [...MESH.world.filter(t => Math.hypot(t.mid[0] - focus[0], t.mid[2] - focus[2]) < t.r + 130).map(t => [t, IDENTITY]), ...mine, ...other]]]) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, map.fb); gl.viewport(0, 0, map.size, map.size); gl.clear(gl.DEPTH_BUFFER_BIT); gl.uniformMatrix4fv(DEPTH.u.light, false, light); paint(DEPTH, list);
   }
-  gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cw, ch); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
+  gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.useProgram(SCENE.p); const u = SCENE.u;
-  gl.uniformMatrix4fv(u.view, false, mul(lens(W / H), view)); gl.uniformMatrix4fv(u.lightA, false, lightA); gl.uniformMatrix4fv(u.lightB, false, lightB);
-  gl.uniform3fv(u.sun, SUN); gl.uniform3fv(u.eye, eye); gl.uniform1i(u.mapA, 0); gl.uniform1i(u.mapB, 1); gl.uniform1i(u.dash, 2);
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, NEAR_SHADOW.tex); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, FAR_SHADOW.tex); gl.activeTexture(gl.TEXTURE2); drawDash();
-  gl.uniform1i(u.own, 1); gl.uniform3fv(u.stripe, TYRES[tyre.kind].colour); paint(SCENE, mine);
-  gl.uniform1i(u.own, 0); gl.uniform3fv(u.stripe, (TYRES[D.rivalTyre] || TYRES.Medium).colour); paint(SCENE, other); paint(SCENE, seen.map(t => [t, IDENTITY]));
-  gl.useProgram(HEAVEN.p); gl.depthFunc(gl.LEQUAL); gl.uniform3fv(HEAVEN.u.sun, SUN); gl.uniform3fv(HEAVEN.u.right, right); gl.uniform3fv(HEAVEN.u.up, up); gl.uniform3fv(HEAVEN.u.ahead, ahead); gl.uniform2f(HEAVEN.u.span, FOV * W / H, FOV);
-  gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  gl.uniformMatrix4fv(u.lightA, false, lightA); gl.uniformMatrix4fv(u.lightB, false, lightB); gl.uniform3fv(u.sun, SUN); gl.uniform1f(u.ground, car.at.z);
+  ["mapA", "mapB", "dash", "signs", "rear"].forEach((name, k) => gl.uniform1i(u[name], k));
+  [NEAR_SHADOW.tex, FAR_SHADOW.tex, dashTex, signTex, null].forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, t); });
+  gl.activeTexture(gl.TEXTURE2); drawDash();
+
+  // The mirrors: one of the two is redrawn each frame, looking back past your own car
+  frames++;
+  const s = frames % 2 ? 1 : -1, angle = Math.PI + s * 0.1, tall = 0.17, across = tall * 512 / 176, back = chain(yaw(Math.PI / 2), yaw(-angle), move(-0.5, -0.93, -s * 0.72), pitch(-tilt), yaw(-car.head), move(-car.x, -car.at.z, car.y));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, REAR.fb); gl.viewport(s > 0 ? 512 : 0, 0, 512, 176); gl.enable(gl.SCISSOR_TEST); gl.scissor(s > 0 ? 512 : 0, 0, 512, 176); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const small = [1 / across, 0, 0, 0, 0, 1 / tall, 0, 0, 0, 0, (FAR + NEAR) / (NEAR - FAR), -1, 0, 0, 2 * FAR * NEAR / (NEAR - FAR), 0];
+  scene(small, back, point(body, [0.5, 0.93, s * 0.72]), across, tall, [[MESH.whole, body], ...wheels(body, 0, spin, true).filter(([part]) => part === MESH.rear)], other, 700);
+  gl.disable(gl.SCISSOR_TEST); copyOut(REAR); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, REAR.tex);
+
+  if (!main || main.w !== cw || main.h !== ch || main.smooth !== smooth) { if (main) release(main); main = target(cw, ch, Math.min(smooth, gl.getParameter(gl.MAX_SAMPLES)), true); main.smooth = smooth; gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, REAR.tex); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, main.fb); gl.viewport(0, 0, cw, ch); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  scene(lens(W / H), view, eye, FOV * W / H, FOV, mine, other);
+  copyOut(main);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.DEPTH_TEST); gl.useProgram(FINISH.p); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, main.tex); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.uniform1i(FINISH.u.picture, 5); gl.uniform2f(FINISH.u.centre, 0.5 + 0.5 * Math.tan(head.yaw) / (FOV * W / H), 0.5 + 0.5 * Math.tan(0.075 - head.pitch) / FOV);
+  gl.uniform1f(FINISH.u.rush, Math.max(0, car.v - 25) / 65); gl.uniform1f(FINISH.u.tick, frames % 61); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.activeTexture(gl.TEXTURE0);
   drawMap(r); panel();
 }
 
@@ -823,7 +954,7 @@ async function loadTracker() {
 function watch(now) {
   const video = $("video");
   for (const t of [cam.hands, cam.face]) {
-    if (t.busy || video.currentTime === t.frame || (t === cam.face && now - t.last < 90)) continue;      // hands matter most
+    if (t.busy || video.currentTime === t.frame || (t === cam.face && now - t.last < 200)) continue;      // hands matter most
     t.busy = true; t.last = now; t.frame = video.currentTime;
     createImageBitmap(video).then(picture => t.worker.postMessage({ picture, now }, [picture]), () => { t.busy = false; });
   }
@@ -916,7 +1047,9 @@ function frame(now) {
     for (spare += dt; spare >= DT; spare -= DT) step(input, DT);
     sound();
   }
-  if (now > noteUntil) $("note").textContent = running && cam.on && cam.learning ? "Hold the wheel straight" : running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
+  if (now > noteUntil) $("note").textContent = running && cam.on && cam.learning ? "Hold the wheel straight" : running && inPits(car.at) ? "Pit lane" : running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
+  // Too slow for this computer? Draw fewer pixels.
+  if (running && dt > 0 && dt < 0.1) { slow = slow * 0.98 + dt * 0.02; if (slow > 0.023 && frames > 200 && quality > 0.6) { quality -= 0.15; slow = 0.016; } }
   if (cam.on) { watch(now); if (!running) easeHands(dt); }
   draw(running || cam.on ? dt : 0);
   requestAnimationFrame(frame);

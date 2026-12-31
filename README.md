@@ -30,6 +30,8 @@ To download a different race, pass its year and country, such as `python src/fet
 
 The road is a fixed 13 m wide and follows the line the fastest car drove. The car's physics are simplified, not a model of a real car.
 
+The track, hills, pit lane and grid spots come from the race data. The buildings, trees, barriers and sign boards are made up.
+
 The simulator's tyres (soft, medium and hard, with wear, temperature and pressure) are a simple made-up model. F1 does not publish real tyre pressures or temperatures.
 
 ### Race data
