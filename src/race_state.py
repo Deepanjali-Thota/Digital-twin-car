@@ -160,10 +160,10 @@ class Race:
 
         pit = _load(folder, "pit")
         if not pit.empty:
-            pit["t"] = self._secs(pit["date"])
             dur_col = next((c for c in ("pit_duration", "lane_duration") if c in pit), None)
             pit["dur"] = pd.to_numeric(pit[dur_col], errors="coerce") if dur_col else np.nan
             pit["dur"] = pit["dur"].fillna(25.0)
+            pit["t"] = self._secs(pit["date"]) - pit["dur"]   # OpenF1 dates a stop when the car leaves the pit lane
         self.pits = Latest(pit, "t", ["dur", "lap_number"])
 
         self.position = self._timeline(_load(folder, "position"), ["position"])
