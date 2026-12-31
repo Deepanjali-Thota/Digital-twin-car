@@ -19,7 +19,7 @@ python src/check_race.py 9987          # race summary, and saves a track map
 python src/fetch_race.py               # download a race from OpenF1
 ```
 
-To download a different race, pass its year and country, such as `python src/fetch_race.py --year 2024 --country Japan`.
+To download a different race, pass its year and country, such as `python src/fetch_race.py --year 2024 --country Japan`. If a download stops partway, run the same command again and it skips the files already saved. Add `--force` to download everything again.
 
 ## Files
 
