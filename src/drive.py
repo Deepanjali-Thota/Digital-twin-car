@@ -63,11 +63,14 @@ def main():
         p.error(f"no car positions for driver {driver} in {folder / 'location'}")
 
     d = race.drivers[driver]
+    compound, age = race._tyre(driver, int(lap["lap_number"]))
     data = {
         "title": f"{race.session.get('circuit_short_name')} {race.session.get('year')}",
         "rival": d.get("name_acronym") or str(driver),
         "rivalColour": d.get("team_colour") or "888888",
         "rivalLap": float(lap["lap_duration"]),
+        "rivalTyre": (compound or "-").capitalize(),
+        "rivalTyreAge": age,
         "track": track.round(2).tolist(),
     }
     blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")

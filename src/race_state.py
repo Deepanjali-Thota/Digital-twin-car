@@ -184,7 +184,7 @@ class Race:
         self.stops = Latest(self._without_red_flags(pit), "t", ["lap_number"])   # the ones that count as pit stops
 
         self.weather = self._timeline(_load(folder, "weather"),
-                                      ["air_temperature", "track_temperature", "rainfall"], key=None)
+                                      ["air_temperature", "track_temperature", "rainfall", "humidity", "wind_speed"], key=None)
 
     # --- building blocks ---
 

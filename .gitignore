@@ -4,3 +4,4 @@ __pycache__/
 venv/
 data/*/track_view_*.html
 data/*/drive.html
+data/*/car_data/

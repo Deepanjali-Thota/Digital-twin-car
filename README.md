@@ -17,6 +17,7 @@ python src/tower.py 9987 --lap 30      # when the leader starts lap 30
 python src/tower.py 9987 --replay      # replay the race at 20x (Ctrl+C to stop)
 python src/track_view.py 9987          # watch the winner's car drive the track, in your browser
 python src/drive.py 9987               # drive the track yourself from the cockpit, in your browser
+python src/build_site.py 9987          # build the website version into docs/
 python src/check_race.py 9987          # race summary, and saves a track map
 python src/fetch_race.py               # download a race from OpenF1
 ```
@@ -29,6 +30,12 @@ To download a different race, pass its year and country, such as `python src/fet
 
 The road is a fixed 13 m wide and follows the line the fastest car drove. The car's physics are simplified, not a model of a real car.
 
+The simulator's tyres (soft, medium and hard, with wear, temperature and pressure) are a simple made-up model. F1 does not publish real tyre pressures or temperatures.
+
+### Race data
+
+Race data comes from [OpenF1](https://openf1.org), licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), for non-commercial use. This is an unofficial fan project, not affiliated with Formula 1. `track_view.py` downloads the speed, gear, revs, pedal and DRS data for a driver the first time you watch them.
+
 ## Files
 
 - `src/fetch_race.py` downloads one race from OpenF1 into `data/<session_key>/`.
@@ -36,4 +43,5 @@ The road is a fixed 13 m wide and follows the line the fastest car drove. The ca
 - `src/race_state.py` rebuilds the state of the race at any moment.
 - `src/tower.py` shows that state as a timing tower in the terminal.
 - `src/track_view.py` shows one car driving the track in the browser, using the page in `src/track_view.html`. Add `--driver NOR` to pick the driver.
+- `src/build_site.py` builds the website in `docs/` from the simulator and the replay.
 - `src/drive.py` makes the driving simulator, using the page in `src/drive.html`.

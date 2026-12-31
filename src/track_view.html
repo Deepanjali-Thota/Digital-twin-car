@@ -11,11 +11,28 @@
   header { padding: 14px 20px 0; }
   h1 { margin: 0; font-size: 20px; }
   #sub { color: #a5afbd; }
-  dl { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 12px 20px 0; }
-  dt { color: #a5afbd; font-size: 13px; }
-  dd { margin: 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  #speedBox { min-width: 125px; }
-  #stage { flex: 1; min-height: 200px; position: relative; }
+  main { flex: 1; min-height: 0; display: flex; }
+  aside { width: 320px; padding: 4px 20px 0 8px; overflow-y: auto; }
+  section { background: #1c2129; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; }
+  h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #a5afbd; }
+  dl { display: grid; grid-template-columns: auto auto; gap: 3px 12px; margin: 0; }
+  dt { color: #a5afbd; }
+  dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .big { display: flex; justify-content: space-between; align-items: baseline; font-variant-numeric: tabular-nums; }
+  .big b { font-size: 38px; line-height: 1.1; }
+  .bar { display: grid; grid-template-columns: 70px 1fr 74px; gap: 8px; align-items: center; margin-top: 5px; font-variant-numeric: tabular-nums; }
+  .bar i { height: 9px; border-radius: 5px; background: #333a46; overflow: hidden; }
+  .bar i::after { content: ""; display: block; height: 100%; width: calc(var(--v, 0) * 1%); background: var(--c); }
+  .bar span:last-child { text-align: right; }
+  #tyreRow { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
+  #ring { width: 46px; height: 46px; border-radius: 50%; border: 6px solid; display: grid; place-items: center; font-weight: 700; }
+  #stints { display: flex; gap: 2px; height: 20px; margin: 8px 0 2px; font-size: 12px; font-weight: 700; color: #14171c; }
+  #stints span { display: grid; place-items: center; border-radius: 3px; }
+  .credit { font-size: 13px; color: #a5afbd; }
+  a { color: #8fc0ff; }
+  small { color: #a5afbd; }
+  @media (max-width: 760px) { body { height: auto; } main { flex-direction: column; } aside { width: auto; padding: 0 20px; } #stage { flex: none; height: 60vh; } }
+  #stage { flex: 1; min-width: 0; min-height: 200px; position: relative; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 20px 16px; }
   button, select { font: inherit; color: inherit; background: #2a303a; border: 1px solid #465061; border-radius: 6px;
@@ -27,16 +44,30 @@
 </head>
 <body>
 <header><h1 id="name"></h1><div id="sub"></div></header>
-<dl>
-  <div id="speedBox"><dt>Speed (estimated)</dt><dd id="speed"></dd></div>
-  <div><dt>Lap</dt><dd id="lap"></dd></div>
-  <div><dt>Position</dt><dd id="position"></dd></div>
-  <div><dt>Last lap</dt><dd id="last"></dd></div>
-  <div><dt>Tyre</dt><dd id="tyre"></dd></div>
-  <div><dt>Track</dt><dd id="status"></dd></div>
-  <div><dt>Car</dt><dd id="car"></dd></div>
-</dl>
+<main>
 <div id="stage"><canvas id="map"></canvas></div>
+<aside>
+  <section><h2 id="carTitle">Car</h2>
+    <div class="big"><span><b id="speed"></b> km/h</span><span id="gearBox">Gear <b id="gear"></b></span></div>
+    <div id="pedals">
+      <div class="bar"><span>Revs</span><i id="rpmBar" style="--c:#4a9dff"></i><span id="rpm"></span></div>
+      <div class="bar"><span>Throttle</span><i id="gasBar" style="--c:#2fdc5a"></i><span id="gas"></span></div>
+      <div class="bar"><span>Brake</span><i id="brakeBar" style="--c:#ff4b40"></i><span id="brake"></span></div>
+      <div class="bar"><span>DRS</span><i id="drsBar" style="--c:#c77dff"></i><span id="drs"></span></div>
+    </div></section>
+  <section><h2>Tyres</h2>
+    <div id="tyreRow"><span id="ring"></span><div><b id="tyre"></b><br><span id="age"></span></div></div>
+    <div id="stints"></div>
+    <dl><dt>Pit stops</dt><dd id="stops"></dd></dl>
+    <small>F1 does not publish tyre pressures or temperatures.</small></section>
+  <section><h2>Race</h2><dl>
+    <dt>Lap</dt><dd id="lap"></dd><dt>Position</dt><dd id="position"></dd><dt>Gap to leader</dt><dd id="gap"></dd><dt>Gap to car ahead</dt><dd id="ahead"></dd>
+    <dt>Last lap</dt><dd id="last"></dd><dt>Best lap</dt><dd id="best"></dd><dt>Track</dt><dd id="status"></dd><dt>Car</dt><dd id="car"></dd></dl></section>
+  <section><h2>Weather</h2><dl>
+    <dt>Air</dt><dd id="air"></dd><dt>Track surface</dt><dd id="ground"></dd><dt>Humidity</dt><dd id="humidity"></dd><dt>Wind</dt><dd id="wind"></dd><dt>Rain</dt><dd id="rain"></dd></dl></section>
+  <p class="credit"><!--LINK-->Race data from <a href="https://openf1.org">OpenF1</a>, licensed <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> and adapted. An unofficial fan project, not affiliated with Formula 1.</p>
+</aside>
+</main>
 <footer>
   <button id="play">Pause</button>
   <label>Playback <select id="rate">
@@ -58,6 +89,15 @@ document.title = `${D.driver}, ${D.title}`;
 $("name").textContent = `${D.driver} (${D.number})`;
 $("sub").textContent = `${D.team}, ${D.title}`;
 $("seek").max = end;
+
+const TYRES = { Soft: "#ff4b40", Medium: "#ffd32a", Hard: "#f2f4f7", Intermediate: "#43c463", Wet: "#3f8cff" };
+for (let i = 1; i < D.info.length; i++) D.info[i][1] = { ...D.info[i - 1][1], ...D.info[i][1] };      // the file holds only what changed
+$("carTitle").textContent = D.telemetry ? "Car" : "Car (speed estimated from positions)";
+if (!D.telemetry) $("pedals").style.display = $("gearBox").style.display = "none";
+for (const s of D.stints) {
+  const e = document.createElement("span"); e.style.flex = Math.max(1, s.to - s.from + 1); e.style.background = TYRES[s.tyre] || "#8a95a6";
+  e.textContent = s.tyre[0]; e.title = `${s.tyre}, laps ${s.from} to ${s.to}`; $("stints").append(e);
+}
 
 const xs = D.track.map(p => p[0]), ys = D.track.map(p => p[1]);
 const box = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
@@ -145,11 +185,23 @@ function draw() {
   drawCar(here[0], here[1], car.heading, follow ? 1.7 : 1.1);
 
   const i = infoAt(t);
-  $("speed").textContent = `${Math.max(0, Math.round(car.speed))} km/h`;
-  $("lap").textContent = `${i.lap} / ${D.totalLaps}`;
-  $("position").textContent = i.position ?? "-";
-  $("last").textContent = i.last; $("tyre").textContent = i.tyre;
-  $("status").textContent = i.status; $("car").textContent = i.car;
+  const live = D.telemetry && D.telemetry[Math.min(Math.round(t / D.step), D.telemetry.length - 1)];
+  $("speed").textContent = live ? live[0] : Math.max(0, Math.round(car.speed));
+  if (live) {
+    const [, gear, rpm, gas, brake, drs] = live, bar = (id, v) => $(id).style.setProperty("--v", v);
+    $("gear").textContent = gear || "N";
+    $("rpm").textContent = rpm.toLocaleString("en"); bar("rpmBar", Math.min(100, rpm / 130));
+    $("gas").textContent = `${gas}%`; bar("gasBar", gas);
+    $("brake").textContent = brake ? "On" : "Off"; bar("brakeBar", brake * 100);
+    $("drs").textContent = drs ? "Open" : "Closed"; bar("drsBar", drs * 100);
+  }
+  for (const k of ["last", "best", "gap", "ahead", "status", "car", "tyre", "stops"]) $(k).textContent = i[k];
+  $("lap").textContent = `${i.lap} / ${D.totalLaps}`; $("position").textContent = i.position ?? "-";
+  $("ring").textContent = i.tyre[0]; $("ring").style.borderColor = TYRES[i.tyre] || "#8a95a6";
+  $("age").textContent = i.age === null ? "" : i.age === 1 ? "1 lap old" : `${i.age} laps old`;
+  const unit = (id, v, u) => { $(id).textContent = v === null ? "-" : `${v}${u}`; };
+  unit("air", i.air, " °C"); unit("ground", i.ground, " °C"); unit("humidity", i.humidity, "%"); unit("wind", i.wind, " m/s");
+  $("rain").textContent = i.rain === null ? "-" : i.rain ? "Yes" : "No";
   $("seek").value = t;
   const s = Math.floor(t), two = n => String(n).padStart(2, "0");
   $("clock").textContent = `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
