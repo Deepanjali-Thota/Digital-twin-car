@@ -181,6 +181,7 @@ class Race:
         self.race_control = Latest(rc, "t", ["message", "lap_number"], key=None)
         self.status_changes = self._status_timeline(rc)
         self._status_times = np.array([s[0] for s in self.status_changes], dtype=float)
+        self.stops = Latest(self._without_red_flags(pit), "t", ["lap_number"])   # the ones that count as pit stops
 
         self.weather = self._timeline(_load(folder, "weather"),
                                       ["air_temperature", "track_temperature", "rainfall"], key=None)
@@ -194,6 +195,17 @@ class Race:
         if not df.empty:
             df["t"] = self._secs(df["date"])
         return Latest(df, "t", cols, key)
+
+    def _without_red_flags(self, pit: pd.DataFrame) -> pd.DataFrame:
+        """Drop pit visits that overlap a red flag: the whole field waits in the pit lane then."""
+        if pit.empty:
+            return pit
+        waiting = pd.Series(False, index=pit.index)
+        ends = [when for when, _ in self.status_changes[1:]] + [np.inf]
+        for (start, status), end in zip(self.status_changes, ends):
+            if status == "RED FLAG":
+                waiting |= (pit["t"] < end) & (pit["t"] + pit["dur"] > start)
+        return pit[~waiting]
 
     @staticmethod
     def _status_timeline(rc: pd.DataFrame) -> list[tuple[float, str]]:
@@ -283,7 +295,7 @@ class Race:
                 best_lap=_num(done["best_so_far"]) if done else None,
                 compound=compound,
                 tyre_age=age,
-                pit_stops=self.pits.count(t, num),
+                pit_stops=self.stops.count(t, num),
                 in_pit=bool(pit) and t <= pit["t"] + float(pit["dur"]),
                 x=x,
                 y=y,
