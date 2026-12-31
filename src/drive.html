@@ -59,7 +59,7 @@
 <body class="menu">
 <canvas id="gl"></canvas>
 <div class="panel" id="times">
-  <div><span>This lap</span><b id="now">-</b></div>
+  <div><b id="lap">Lap 1</b><b id="now">-</b></div>
   <div><span id="gapName"></span><span id="gap">-</span></div>
   <div><span>Your last lap</span><span id="last">-</span></div>
   <div><span>Your best lap</span><span id="best">-</span></div>
@@ -122,6 +122,7 @@
     <tr><td><kbd>P</kbd></td><td>Pause</td></tr>
     <tr><td><kbd>C</kbd></td><td>Webcam: hold your hands and head straight, then press</td></tr>
   </table>
+  <p>Every lap counts. A * means you left the track or changed tyres during that lap.</p>
   <p id="picks">Tyres: </p>
   <p id="feel">Steering: </p>
   <p><label><input type="checkbox" id="helpBox" checked> Steering help: the car follows part of each bend for you</label></p>
@@ -166,6 +167,7 @@ function locate(x, y, i) {
 
 // The real pit lane: how far left of the track it runs at each point, and the wall between the two.
 const PIT = new Map(D.pit), PITWALL = new Map(D.pit.map(([i, d]) => [i, Math.sign(d) * (Math.abs(d) + ROAD - 2) / 2]));
+const wrongWay = () => car.v > 3 && Math.cos(car.head - Math.atan2(TAN[car.at.i][1], TAN[car.at.i][0])) < -0.3;      // laps only count forwards
 const inPits = at => PIT.has(at.i) && Math.abs(at.lat - PIT.get(at.i)) < 4.5;
 
 // ---------- the car ----------
@@ -199,8 +201,8 @@ function useTyres(lateral, push, slow, ds, dt) {      // lateral: + is a left tu
   }
   tyre.wear = Math.min(1, tyre.wear + TYRES[tyre.kind].wear * ds / LEN * (0.55 + 0.035 * side + 2 * car.slide));
 }
-let clock, lapStart, progress, clean, lastLap = null, best = null, gap = null;
-function restart() { place(-150); fit(tyre.kind); clock = 0; lapStart = null; progress = -150; clean = true; gap = null; }
+let clock, lapStart, progress, clean, laps = 0, lastLap = null, best = null, gap = null;
+function restart() { place(-150); fit(tyre.kind); clock = 0; lapStart = null; progress = -150; clean = true; laps = 0; gap = null; }
 
 // Steering help: the turn that keeps the car where it is across the road. You add the rest.
 const feel = { help: true, quick: 1 };
@@ -263,14 +265,14 @@ function step(input, dt) {
 
   const was = progress;
   progress += ds; clock += dt;
-  if (lapStart !== null && Math.abs(at.lat) > ROAD + 1.5) clean = false;
+  if (lapStart !== null && Math.abs(at.lat) > ROAD + 1.5 && !inPits(at)) clean = false;
   if (lapStart === null && progress >= 0) {
     lapStart = clock - dt * progress / (progress - was); clean = true;
   } else if (lapStart !== null && progress >= LEN) {
     const crossed = clock - dt * (progress - LEN) / (progress - was);
-    lastLap = { time: crossed - lapStart, clean };
-    if (clean && (best === null || lastLap.time < best)) best = lastLap.time;
-    say(`${fmt(lastLap.time)}${clean ? "" : "  (left the track, does not count)"}`, 5);
+    laps++; lastLap = { time: crossed - lapStart, clean };      // every lap counts; a clean one always beats a * one
+    if (best === null || (clean !== best.clean ? clean : lastLap.time < best.time)) best = lastLap;
+    say(`Lap ${laps} done: ${fmt(lastLap.time)}${clean ? "" : " *"}`, 5);
     lapStart = crossed; progress -= LEN; clean = true;
   }
   gap = lapStart === null || progress < 0 ? null : clock - lapStart - rivalTime(progress);
@@ -860,7 +862,7 @@ for (const [name, quick] of [["Gentle", 0.7], ["Normal", 1], ["Quick", 1.4]]) {
 }
 function setHelp(on) { feel.help = on; $("helpBox").checked = on; if (running) say(`Steering help ${on ? "on" : "off"}`, 2); }
 $("helpBox").onchange = e => { setHelp(e.target.checked); e.target.blur(); };
-function choose(kind) {      // changing tyres during a lap means that lap does not count
+function choose(kind) {      // changing tyres during a lap means that lap gets a *
   fit(kind); if (lapStart !== null) clean = false;
   for (const e of $("picks").children) e.setAttribute("aria-pressed", e.textContent === kind);
   if (running) say(`New ${kind.toLowerCase()} tyres`, 2);
@@ -880,8 +882,8 @@ function panel() {
   $("now").textContent = lapStart === null ? "-" : fmt(clock - lapStart) + (clean ? "" : " *");
   $("gap").textContent = gap === null ? "-" : `${gap >= 0 ? "+" : "-"}${Math.abs(gap).toFixed(2)}`;
   $("gap").style.color = gap === null ? "" : gap > 0 ? "#ff9a8f" : "#7be495";
-  $("last").textContent = lastLap ? fmt(lastLap.time) + (lastLap.clean ? "" : " *") : "-";
-  $("best").textContent = best === null ? "-" : fmt(best);
+  $("lap").textContent = `Lap ${laps + 1}`;
+  for (const [id, lap] of [["last", lastLap], ["best", best]]) $(id).textContent = lap ? fmt(lap.time) + (lap.clean ? "" : " *") : "-";
   const { css, low, high } = TYRES[tyre.kind];
   $("kind").textContent = tyre.kind; $("kind").style.color = css; $("wear").textContent = `${Math.round(100 - tyre.wear * 100)}% left`;
   tyre.temp.forEach((t, k) => {
@@ -1103,7 +1105,7 @@ function frame(now) {
     for (spare += dt; spare >= DT; spare -= DT) step(input, DT);
     sound();
   }
-  if (now > noteUntil) $("note").textContent = running && cam.on && cam.learning ? "Hold the wheel straight" : running && inPits(car.at) ? "Pit lane" : running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
+  if (now > noteUntil) $("note").textContent = running && cam.on && cam.learning ? "Hold the wheel straight" : running && wrongWay() ? "Wrong way! Press R to turn round" : running && inPits(car.at) ? "Pit lane" : running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
   // Too slow for this computer? Draw fewer pixels.
   if (running && dt > 0 && dt < 0.1) { slow = slow * 0.98 + dt * 0.02; if (slow > 0.023 && frames > 200 && quality > 0.6) { quality -= 0.15; slow = 0.016; } }
   if (cam.on) { watch(now); if (!running) easeHands(dt); }
