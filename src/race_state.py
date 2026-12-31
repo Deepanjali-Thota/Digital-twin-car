@@ -172,7 +172,7 @@ class Race:
         loc_files = sorted((folder / "location").glob("*.json"))
         loc = pd.concat([pd.DataFrame(json.loads(p.read_text())) for p in loc_files], ignore_index=True) \
             if loc_files else pd.DataFrame()
-        self.location = self._timeline(loc, ["x", "y"])
+        self.location = self._timeline(loc, ["x", "y", "z"])
 
         rc = _load(folder, "race_control")
         if not rc.empty:

@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Track view</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #14171c; color: #eef1f5;
+         font: 16px/1.4 system-ui, sans-serif; }
+  header { padding: 14px 20px 0; }
+  h1 { margin: 0; font-size: 20px; }
+  #sub { color: #a5afbd; }
+  dl { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 12px 20px 0; }
+  dt { color: #a5afbd; font-size: 13px; }
+  dd { margin: 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #speedBox { min-width: 125px; }
+  #stage { flex: 1; min-height: 200px; position: relative; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 20px 16px; }
+  button, select { font: inherit; color: inherit; background: #2a303a; border: 1px solid #465061; border-radius: 6px;
+                   padding: 6px 14px; cursor: pointer; }
+  #play { min-width: 84px; }
+  #seek { flex: 1; min-width: 160px; }
+  #clock { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header><h1 id="name"></h1><div id="sub"></div></header>
+<dl>
+  <div id="speedBox"><dt>Speed (estimated)</dt><dd id="speed"></dd></div>
+  <div><dt>Lap</dt><dd id="lap"></dd></div>
+  <div><dt>Position</dt><dd id="position"></dd></div>
+  <div><dt>Last lap</dt><dd id="last"></dd></div>
+  <div><dt>Tyre</dt><dd id="tyre"></dd></div>
+  <div><dt>Track</dt><dd id="status"></dd></div>
+  <div><dt>Car</dt><dd id="car"></dd></div>
+</dl>
+<div id="stage"><canvas id="map"></canvas></div>
+<footer>
+  <button id="play">Pause</button>
+  <label>Playback <select id="rate">
+    <option value="1">1x (real time)</option><option value="2">2x</option><option value="5">5x</option>
+    <option value="10">10x</option><option value="20">20x</option>
+  </select></label>
+  <label><input type="checkbox" id="follow"> Follow car</label>
+  <input type="range" id="seek" min="0" step="0.1" value="0" aria-label="Race time">
+  <span id="clock"></span>
+</footer>
+<script>
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const canvas = $("map"), ctx = canvas.getContext("2d");
+const end = (D.path.length - 1) * D.step;
+let t = 0, playing = true, before = null, W = 0, H = 0;
+
+document.title = `${D.driver}, ${D.title}`;
+$("name").textContent = `${D.driver} (${D.number})`;
+$("sub").textContent = `${D.team}, ${D.title}`;
+$("seek").max = end;
+
+const xs = D.track.map(p => p[0]), ys = D.track.map(p => p[1]);
+const box = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+
+// Which way the car points at each saved position. A stopped car points where it will go next.
+const headings = new Array(D.path.length).fill(null);
+for (let i = D.path.length - 1; i >= 0; i--) {
+  const p = D.path[Math.max(0, i - 2)], q = D.path[Math.min(D.path.length - 1, i + 2)];
+  headings[i] = Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.5 ? Math.atan2(p[1] - q[1], q[0] - p[0])
+                                                           : headings[i + 1] ?? null;
+}
+for (let i = 0, last = 0; i < headings.length; i++) last = headings[i] ??= last;   // stopped for good
+
+function resize() {
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  W = r.width; H = r.height;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function carAt(time) {
+  const f = Math.max(0, Math.min(time, end)) / D.step, i = Math.min(Math.floor(f), D.path.length - 2), k = f - i;
+  const a = D.path[i], b = D.path[i + 1];
+  const turn = headings[i + 1] - headings[i];
+  return { heading: headings[i] + Math.atan2(Math.sin(turn), Math.cos(turn)) * k,
+           x: a[0] + (b[0] - a[0]) * k, y: a[1] + (b[1] - a[1]) * k,
+           speed: D.speed[i] + (D.speed[i + 1] - D.speed[i]) * k };
+}
+
+function infoAt(time) {
+  let lo = 0, hi = D.info.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.info[m][0] <= time) lo = m; else hi = m - 1; }
+  return D.info[lo][1];
+}
+
+function line(pts, width, colour, close) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+  if (close) ctx.closePath();
+  ctx.lineWidth = width; ctx.strokeStyle = colour; ctx.stroke();
+}
+
+function drawCar(x, y, heading, size) {      // drawn larger than life so it can be seen
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(heading); ctx.scale(size, size);
+  ctx.fillStyle = "#000";
+  for (const [wx, wy] of [[-13, -8], [-13, 4], [6, -8], [6, 4]]) ctx.fillRect(wx, wy, 7, 4);
+  ctx.fillStyle = D.colour; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(18, -1.5); ctx.lineTo(4, -4.5); ctx.lineTo(-13, -4.5); ctx.lineTo(-13, 4.5);
+  ctx.lineTo(4, 4.5); ctx.lineTo(18, 1.5); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillRect(14, -8, 3, 16); ctx.fillRect(-17, -7, 3, 14);
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(-2, 0, 2.2, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+function draw() {
+  const car = carAt(t), follow = $("follow").checked, pad = 36;
+  const fit = Math.min((W - 2 * pad) / (box.x1 - box.x0), (H - 2 * pad) / (box.y1 - box.y0));
+  const scale = follow ? Math.max(1.2, fit * 3) : fit;
+  const cx = follow ? car.x : (box.x0 + box.x1) / 2, cy = follow ? car.y : (box.y0 + box.y1) / 2;
+  const at = p => [W / 2 + (p[0] - cx) * scale, H / 2 - (p[1] - cy) * scale];
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.lineJoin = ctx.lineCap = "round";
+  const road = follow ? 26 : 14, track = D.track.map(at);
+  line(D.pit.map(at), road * 0.4, "#465061");
+  line(track, road + 4, "#8a95a6", true);
+  line(track, road, "#333a46", true);
+
+  // timing line, where the fastest lap began (some tracks, such as Imola, have the grid well past it)
+  const [sx, sy] = track[0], a = Math.atan2(track[1][1] - sy, track[1][0] - sx);
+  ctx.beginPath();
+  ctx.moveTo(sx - Math.sin(a) * road, sy + Math.cos(a) * road);
+  ctx.lineTo(sx + Math.sin(a) * road, sy - Math.cos(a) * road);
+  ctx.lineWidth = 4; ctx.strokeStyle = "#fff"; ctx.stroke();
+
+  const trail = [];
+  for (let s = Math.max(0, t - 3); s < t; s += 0.1) { const c = carAt(s); trail.push(at([c.x, c.y])); }
+  const here = at([car.x, car.y]);
+  trail.push(here);
+  ctx.globalAlpha = 0.6; line(trail, 4, D.colour); ctx.globalAlpha = 1;
+
+  drawCar(here[0], here[1], car.heading, follow ? 1.7 : 1.1);
+
+  const i = infoAt(t);
+  $("speed").textContent = `${Math.max(0, Math.round(car.speed))} km/h`;
+  $("lap").textContent = `${i.lap} / ${D.totalLaps}`;
+  $("position").textContent = i.position ?? "-";
+  $("last").textContent = i.last; $("tyre").textContent = i.tyre;
+  $("status").textContent = i.status; $("car").textContent = i.car;
+  $("seek").value = t;
+  const s = Math.floor(t), two = n => String(n).padStart(2, "0");
+  $("clock").textContent = `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+}
+
+function setPlaying(on) {
+  if (on && t >= end) t = 0;
+  playing = on; $("play").textContent = on ? "Pause" : "Play";
+}
+
+function frame(now) {
+  if (playing && before !== null) {
+    t = Math.min(end, t + Math.min(0.25, (now - before) / 1000) * Number($("rate").value));
+    if (t >= end) setPlaying(false);
+  }
+  before = now;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+$("play").onclick = () => setPlaying(!playing);
+$("seek").oninput = e => { t = Number(e.target.value); };
+addEventListener("keydown", e => {
+  if (e.code === "Space" && !["BUTTON", "SELECT", "INPUT"].includes(e.target.tagName)) { e.preventDefault(); setPlaying(!playing); }
+});
+new ResizeObserver(resize).observe(canvas);
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

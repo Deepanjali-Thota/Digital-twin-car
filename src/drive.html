@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The page may only fetch the hand and face tracker. This also blocks the tracker's own usage reports to Google. -->
+<meta http-equiv="Content-Security-Policy" content="connect-src https://cdn.jsdelivr.net https://storage.googleapis.com data: blob:">
+<title>Drive</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #9fc3e6; color: #fff; font: 16px/1.4 system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  .panel { position: fixed; top: 14px; background: #14171ccc; border-radius: 8px; padding: 10px 14px;
+           font-variant-numeric: tabular-nums; }
+  #times { left: 14px; min-width: 210px; }
+  #times div { display: flex; justify-content: space-between; gap: 18px; }
+  #times b { font-size: 20px; }
+  #mapBox { right: 14px; padding: 6px; }
+  #map { position: static; width: 200px; height: 140px; display: block; }
+  #camBox { right: 14px; top: 182px; padding: 6px; width: 212px; display: none; }
+  #camBox div { position: relative; height: 150px; }
+  #camBox video, #camBox canvas { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); }
+  #camText { margin: 4px 4px 0; font-size: 14px; }
+  button { font: inherit; color: inherit; background: #2a303a; border: 1px solid #465061; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+  #note { position: fixed; top: 20%; width: 100%; text-align: center; font-size: 26px; font-weight: 600;
+          text-shadow: 0 1px 6px #000; pointer-events: none; }
+  #help { position: fixed; inset: 0; display: grid; place-items: center; background: #14171c99; }
+  #help > div { background: #14171c; border-radius: 10px; padding: 22px 30px; max-width: 460px; }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  td { padding: 3px 16px 3px 0; }
+  kbd { background: #2a303a; border: 1px solid #465061; border-radius: 4px; padding: 1px 7px; font: inherit; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas><canvas id="cockpit"></canvas>
+<div class="panel" id="times">
+  <div><span>This lap</span><b id="now">-</b></div>
+  <div><span id="gapName"></span><span id="gap">-</span></div>
+  <div><span>Your last lap</span><span id="last">-</span></div>
+  <div><span>Your best lap</span><span id="best">-</span></div>
+  <div><span id="rivalName"></span><span id="rival"></span></div>
+</div>
+<div class="panel" id="mapBox"><canvas id="map"></canvas></div>
+<div class="panel" id="camBox"><div><video id="video" muted playsinline></video><canvas id="marks" width="320" height="240"></canvas></div><p id="camText"></p></div>
+<div id="note"></div>
+<div id="help"><div>
+  <h1 id="title"></h1>
+  <p id="intro"></p>
+  <table>
+    <tr><td><kbd>&uarr;</kbd> or <kbd>W</kbd></td><td>Accelerate</td></tr>
+    <tr><td><kbd>&darr;</kbd> or <kbd>S</kbd></td><td>Brake</td></tr>
+    <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> or <kbd>A</kbd> <kbd>D</kbd></td><td>Steer</td></tr>
+    <tr><td><kbd>R</kbd></td><td>Put the car back on the track</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>Start again from the beginning</td></tr>
+    <tr><td><kbd>M</kbd></td><td>Sound on or off</td></tr>
+    <tr><td><kbd>P</kbd></td><td>Pause</td></tr>
+    <tr><td><kbd>C</kbd></td><td>Webcam: set where straight ahead is</td></tr>
+  </table>
+  <p><button id="camButton">Drive with my webcam</button></p>
+  <p id="camHelp">Steer by holding your hands up as if on a wheel, and look around by turning your head. The video stays on this computer.</p>
+  <p><b>Press accelerate to start.</b></p>
+</div></div>
+<script>
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const T = D.track, N = T.length, mod = i => ((i % N) + N) % N;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmt = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`;
+
+// ---------- track geometry: x, y in metres on the map, z is height ----------
+const ROAD = 6.5, WALL = 23;               // half width of the road; how far out the car can go
+const S = [0], TAN = [], CURVE = [];
+for (let i = 0; i < N; i++) {
+  const a = T[i], b = T[mod(i + 1)], p = T[mod(i - 1)];
+  S.push(S[i] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+  const h = Math.hypot(b[0] - p[0], b[1] - p[1]);
+  TAN.push([(b[0] - p[0]) / h, (b[1] - p[1]) / h]);
+}
+const LEN = S[N];
+for (let i = 0; i < N; i++) {
+  const a = TAN[mod(i - 2)], b = TAN[mod(i + 2)];
+  CURVE.push(Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) / (4 * LEN / N));   // + is left
+}
+const side = (i, d) => [T[i][0] - TAN[i][1] * d, T[i][1] + TAN[i][0] * d];      // d metres to the left
+const trackDist = (x, y) => { let m = 1e9; for (const p of T) m = Math.min(m, (p[0] - x) ** 2 + (p[1] - y) ** 2); return Math.sqrt(m); };
+
+// Where a point is relative to the track, looking only near index i so crossings can't confuse it.
+function locate(x, y, i) {
+  let best = null;
+  for (let k = i - 15; k <= i + 15; k++) {
+    const j = mod(k), a = T[j], b = T[mod(j + 1)], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const f = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / l2, 0, 1);
+    const ox = x - a[0] - dx * f, oy = y - a[1] - dy * f, d = Math.hypot(ox, oy);
+    if (!best || d < best.d) best = { d, i: j, f, s: S[j] + (S[j + 1] - S[j]) * f,
+                                      lat: Math.sign(dx * oy - dy * ox) * d, z: a[2] + (b[2] - a[2]) * f };
+  }
+  return best;
+}
+
+// ---------- the car ----------
+const CAR = { mass: 880, power: 740e3, drag: 0.95, downforce: 3.3, grip: 1.75, wheelbase: 3.6 };
+const car = {};
+function place(s) {      // stand still on the track, s metres round
+  s = ((s % LEN) + LEN) % LEN;
+  let i = 0; while (S[i + 1] <= s) i++;
+  Object.assign(car, { x: T[i][0], y: T[i][1], head: Math.atan2(TAN[i][1], TAN[i][0]), v: 0, steer: 0, gas: 0, brake: 0, slide: 0, i });
+  car.at = locate(car.x, car.y, i);
+}
+let clock, lapStart, progress, clean, lastLap = null, best = null, gap = null;
+function restart() { place(-150); clock = 0; lapStart = null; progress = -150; clean = true; gap = null; }
+
+// One physics step. input: gas and brake 0..1, steer -1 (right) .. 1 (left)
+function step(input, dt) {
+  const ramp = (now, want, up, down) => now + clamp(want - now, -down * dt, up * dt);
+  car.gas = ramp(car.gas, input.gas, 4, 8);
+  car.brake = ramp(car.brake, input.brake, 6, 10);
+  const turning = Math.abs(input.steer) > Math.abs(car.steer) && input.steer * car.steer >= 0;
+  car.steer = ramp(car.steer, input.steer, turning ? 2.6 : 5, turning ? 2.6 : 5);
+
+  const off = Math.abs(car.at.lat) > ROAD + 1.5, g = 9.81, v = car.v;
+  const maxAcc = CAR.grip * (off ? 0.5 : 1) * (g + CAR.downforce * v * v / CAR.mass);   // all the tyres can give
+  // Full steering asks for a little more than the tyres can give at this speed.
+  const curve = car.steer * Math.min(Math.tan(0.35) / CAR.wheelbase, 1.12 * maxAcc / Math.max(v * v, 1));
+  const push = Math.min(car.gas * CAR.power / (CAR.mass * Math.max(v, 12)), maxAcc * 0.6);
+  const slow = car.brake * maxAcc;
+  let along = push - slow;
+  const share = Math.min(Math.abs(along) / maxAcc, 1);
+  const side = maxAcc * Math.sqrt(1 - Math.min(share * share, 0.75));                  // braking leaves less for turning
+  const want = v * v * curve, lateral = clamp(want, -side, side);
+  car.slide = Math.max(0, Math.abs(want) / side - 1);
+  const slope = (T[mod(car.at.i + 1)][2] - T[car.at.i][2]) / (S[car.at.i + 1] - S[car.at.i]);
+  along -= (CAR.drag * v * v + (off ? 900 + 70 * v : 0) * Math.min(v, 1)) / CAR.mass + 0.25 * Math.min(v, 1) + 1.5 * car.slide;
+  along -= g * slope * Math.cos(car.head - Math.atan2(TAN[car.at.i][1], TAN[car.at.i][0])) * Math.min(v, 1);
+  car.v = Math.max(0, v + along * dt);
+  if (v > 0.1) car.head += (Math.abs(want) > side ? lateral / v : v * curve) * dt;
+  car.x += Math.cos(car.head) * car.v * dt;
+  car.y += Math.sin(car.head) * car.v * dt;
+
+  let at = locate(car.x, car.y, car.at.i);
+  if (Math.abs(at.lat) > WALL) {            // slide along the barrier
+    const [x, y] = side_(at, Math.sign(at.lat) * WALL), dir = Math.atan2(TAN[at.i][1], TAN[at.i][0]);
+    const angle = Math.atan2(Math.sin(car.head - dir), Math.cos(car.head - dir));
+    car.x = x; car.y = y;
+    if (angle * at.lat > 0) { car.v *= 1 - Math.min(0.9, Math.abs(Math.sin(angle))); car.head -= angle * Math.min(1, 6 * dt); }
+    at = locate(x, y, at.i);
+  }
+  let ds = at.s - car.at.s;
+  if (ds > LEN / 2) ds -= LEN; else if (ds < -LEN / 2) ds += LEN;
+  car.at = at;
+
+  const was = progress;
+  progress += ds; clock += dt;
+  if (lapStart !== null && Math.abs(at.lat) > ROAD + 1.5) clean = false;
+  if (lapStart === null && progress >= 0) {
+    lapStart = clock - dt * progress / (progress - was); clean = true;
+  } else if (lapStart !== null && progress >= LEN) {
+    const crossed = clock - dt * (progress - LEN) / (progress - was);
+    lastLap = { time: crossed - lapStart, clean };
+    if (clean && (best === null || lastLap.time < best)) best = lastLap.time;
+    say(`${fmt(lastLap.time)}${clean ? "" : "  (left the track, does not count)"}`, 5);
+    lapStart = crossed; progress -= LEN; clean = true;
+  }
+  gap = lapStart === null || progress < 0 ? null : clock - lapStart - rivalTime(progress);
+}
+const side_ = (at, d) => { const p = side(at.i, d), q = side(mod(at.i + 1), d); return [p[0] + (q[0] - p[0]) * at.f, p[1] + (q[1] - p[1]) * at.f]; };
+
+// ---------- the rival: the real fastest lap ----------
+const RT = T.map(p => p[3]).concat(D.rivalLap);
+function rivalTime(s) { const k = clamp(s / LEN * N, 0, N - 1e-6), i = Math.floor(k); return RT[i] + (RT[i + 1] - RT[i]) * (k - i); }
+function rivalAt(time) {
+  if (time < 0 || time >= D.rivalLap) return null;
+  let lo = 0, hi = N; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (RT[m] <= time) lo = m; else hi = m; }
+  const f = (time - RT[lo]) / (RT[lo + 1] - RT[lo] || 1), a = T[lo], b = T[mod(lo + 1)];
+  return { x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, z: a[2] + (b[2] - a[2]) * f,
+           head: Math.atan2(TAN[lo][1], TAN[lo][0]) };
+}
+
+// ---------- 3D: raw WebGL, coloured triangles only. World axes: x, height, -y ----------
+const glc = $("gl"), gl = glc.getContext("webgl", { antialias: true });
+const SKY = [0.62, 0.77, 0.9];
+const rnd = (seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647)(7);
+function mesh() {
+  const v = [];
+  const tri = (a, b, c, col) => { for (const p of [a, b, c]) v.push(p[0], p[1], p[2], col[0], col[1], col[2]); };
+  return { v, tri, quad: (a, b, c, d, col) => { tri(a, b, c, col); tri(a, c, d, col); } };
+}
+const w = (p, z) => [p[0], z, -p[1]];
+
+function buildWorld() {
+  const m = mesh();
+  const cuts = [-24, -8, -6.7, -6.5, -2, 2, 6.5, 6.7, 8, 24];
+  for (let i = 0; i < N; i++) {
+    const j = mod(i + 1), stripe = Math.floor(i / 4) % 2, za = T[i][2], zb = T[j][2];
+    const grass = stripe ? [0.33, 0.52, 0.24] : [0.29, 0.47, 0.21];
+    const corner = [-2, -1, 0, 1, 2].some(k => Math.abs(CURVE[mod(i + k)]) > 0.006);
+    const kerb = corner ? (i % 2 ? [0.82, 0.12, 0.12] : [0.93, 0.93, 0.93]) : grass;
+    const shade = 0.27 + 0.012 * (Math.floor(i / 3) % 2), road = i === 0 ? [0.95, 0.95, 0.95] : [shade, shade, shade + 0.01];
+    const rubber = i === 0 ? road : road.map(c => c - 0.045), white = [0.92, 0.92, 0.92];
+    const colours = [grass, kerb, white, road, rubber, road, white, kerb, grass];
+    for (let k = 0; k < colours.length; k++) {
+      const drop = d => Math.abs(d) > 20 ? 0.4 : 0;
+      const l = cuts[k], r = cuts[k + 1];
+      m.quad(w(side(i, l), za - drop(l)), w(side(j, l), zb - drop(l)), w(side(j, r), zb - drop(r)), w(side(i, r), za - drop(r)), colours[k]);
+    }
+    for (const d of [-WALL - 1, WALL + 1]) {        // barriers, left out where another piece of track is close
+      const p = side(i, d), q = side(j, d);
+      if (trackDist(...p) < 21 || trackDist(...q) < 21) continue;
+      const col = Math.floor(i / 5) % 2 ? [0.75, 0.77, 0.8] : [0.2, 0.35, 0.65];
+      m.quad(w(p, za - 1), w(q, zb - 1), w(q, zb + 1), w(p, za + 1), col);
+    }
+  }
+  // Brake markers 150, 100 and 50 m before each slow corner
+  for (let i = 0; i < N; i++) {
+    if (Math.abs(CURVE[i]) < 0.012 || [...Array(40).keys()].some(k => Math.abs(CURVE[mod(i - 1 - k)]) >= 0.012)) continue;
+    [50, 100, 150].forEach((back, n) => {
+      const k = mod(i - Math.round(back / (LEN / N))), out = CURVE[i] > 0 ? -1 : 1, z = T[k][2];
+      for (let b = 0; b <= n; b++) {
+        const y = z + 1 + b * 0.75;
+        m.quad(w(side(k, out * 9.5), y), w(side(k, out * 11.5), y), w(side(k, out * 11.5), y + 0.6), w(side(k, out * 9.5), y + 0.6), [1, 0.85, 0.1]);
+      }
+    });
+  }
+  // Gantry over the timing line
+  const z0 = T[0][2], dark = [0.13, 0.15, 0.2];
+  for (const d of [-9, 9]) m.quad(w(side(0, d - 0.3), z0), w(side(0, d + 0.3), z0), w(side(0, d + 0.3), z0 + 7), w(side(0, d - 0.3), z0 + 7), dark);
+  m.quad(w(side(0, -9.3), z0 + 5.6), w(side(0, 9.3), z0 + 5.6), w(side(0, 9.3), z0 + 7), w(side(0, -9.3), z0 + 7), dark);
+
+  // Rolling ground: height follows the nearest pieces of track
+  const xs = T.map(p => p[0]), ys = T.map(p => p[1]), C = 25, M = 500;
+  const x0 = Math.min(...xs) - M, y0 = Math.min(...ys) - M;
+  const nx = Math.ceil((Math.max(...xs) + M - x0) / C), ny = Math.ceil((Math.max(...ys) + M - y0) / C), H = [];
+  for (let a = 0; a <= nx; a++) for (let b = 0; b <= ny; b++) {
+    const x = x0 + a * C, y = y0 + b * C; let sum = 0, weight = 0, near = 1e9;
+    for (let i = 0; i < N; i += 3) {
+      const d2 = (T[i][0] - x) ** 2 + (T[i][1] - y) ** 2, q = 1 / (d2 * d2 + 1);
+      sum += q * T[i][2]; weight += q; near = Math.min(near, d2);
+    }
+    H.push([sum / weight - 2 + Math.min(1.6, Math.max(0, Math.sqrt(near) - 60) / 40), Math.sqrt(near)]);
+  }
+  const h = (a, b) => H[a * (ny + 1) + b];
+  for (let a = 0; a < nx; a++) for (let b = 0; b < ny; b++) {
+    const p = (i, j) => [x0 + (a + i) * C, h(a + i, b + j)[0], -(y0 + (b + j) * C)], k = 0.95 + rnd() * 0.08;
+    m.quad(p(0, 0), p(1, 0), p(1, 1), p(0, 1), [0.3 * k, 0.46 * k, 0.21 * k]);
+    if (h(a, b)[1] > 45 && rnd() < 0.3) {           // a tree
+      const c = p(0, 0), r = 3 + rnd() * 2, top = 9 + rnd() * 8, g = 0.8 + rnd() * 0.4;
+      if (trackDist(c[0], -c[2]) < 34) continue;
+      for (let e = 0; e < 5; e++) {
+        const u = e * 1.2566, n = u + 1.2566, lit = g * (0.8 + 0.25 * Math.cos(u));
+        m.tri([c[0] + r * Math.cos(u), c[1] + 0.5, c[2] + r * Math.sin(u)], [c[0] + r * Math.cos(n), c[1] + 0.5, c[2] + r * Math.sin(n)],
+              [c[0], c[1] + top, c[2]], [0.13 * lit, 0.3 * lit, 0.13 * lit]);
+      }
+    }
+  }
+  return m.v;
+}
+
+// Car parts. x forward, y up, z right, metres; the origin is on the ground between the axles.
+function box(m, x0, x1, y0, y1, z0, z1, c, x1y = y1, x1z0 = z0, x1z1 = z1) {
+  const s = k => c.map(q => q * k);
+  const A = [x0, y0, z0], B = [x0, y0, z1], E = [x0, y1, z1], F = [x0, y1, z0];
+  const a = [x1, y0, x1z0], b = [x1, y0, x1z1], e = [x1, x1y, x1z1], f = [x1, x1y, x1z0];
+  m.quad(F, E, e, f, c); m.quad(A, a, f, F, s(0.75)); m.quad(B, b, e, E, s(0.75)); m.quad(A, B, E, F, s(0.55)); m.quad(a, b, e, f, s(0.6));
+}
+function wheel(m, width) {
+  const n = 18, R = 0.36;
+  for (let k = 0; k < n; k++) {
+    const p = a => [R * Math.cos(a), R * Math.sin(a)], a = p(k * 2 * Math.PI / n), b = p((k + 1) * 2 * Math.PI / n);
+    const c = k % 6 ? [0.09, 0.09, 0.1] : [0.17, 0.17, 0.18];
+    m.quad([a[0], a[1], -width / 2], [b[0], b[1], -width / 2], [b[0], b[1], width / 2], [a[0], a[1], width / 2], c);
+    for (const z of [-width / 2, width / 2]) {
+      m.tri([0, 0, z], [a[0], a[1], z], [b[0], b[1], z], [0.12, 0.12, 0.13]);
+      const q = 0.72, r = 0.82, zz = z * 1.01;
+      m.quad([a[0] * q, a[1] * q, zz], [b[0] * q, b[1] * q, zz], [b[0] * r, b[1] * r, zz], [a[0] * r, a[1] * r, zz], [0.95, 0.8, 0.1]);
+    }
+  }
+}
+function buildCar(colour, whole) {
+  const m = mesh(), dark = [0.1, 0.1, 0.12];
+  box(m, 0.55, 2.75, 0.25, 0.62, -0.3, 0.3, colour, 0.36, -0.11, 0.11);                       // nose
+  box(m, 2.45, 2.85, 0.1, 0.16, -0.95, 0.95, colour); box(m, 2.4, 2.9, 0.1, 0.32, -0.98, -0.94, dark); box(m, 2.4, 2.9, 0.1, 0.32, 0.94, 0.98, dark);
+  for (const z of [-1, 1]) box(m, 1.65, 1.75, 0.38, 0.42, Math.min(z * 0.2, z * 0.75), Math.max(z * 0.2, z * 0.75), dark);   // suspension
+  if (whole) {
+    box(m, -1.9, 0.55, 0.12, 0.6, -0.6, 0.6, colour); box(m, -1.9, -0.3, 0.6, 0.62, -0.2, 0.2, colour, 0.98);
+    box(m, -2.5, -2.15, 0.8, 0.88, -0.5, 0.5, colour); box(m, -2.5, -2.1, 0.4, 0.9, -0.54, -0.5, dark); box(m, -2.5, -2.1, 0.4, 0.9, 0.5, 0.54, dark);
+  }
+  return m.v;
+}
+
+const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, `attribute vec3 p; attribute vec3 c; uniform mat4 view, model; varying vec3 col; varying float far;
+  void main() { gl_Position = view * model * vec4(p, 1.0); col = c; far = gl_Position.w; }`));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `precision mediump float; varying vec3 col; varying float far; uniform vec3 sky;
+  void main() { gl_FragColor = vec4(mix(sky, col, exp(-far / 1300.0)), 1.0); }`));
+gl.linkProgram(prog); gl.useProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+const U = Object.fromEntries(["view", "model", "sky"].map(n => [n, gl.getUniformLocation(prog, n)]));
+gl.enableVertexAttribArray(gl.getAttribLocation(prog, "p")); gl.enableVertexAttribArray(gl.getAttribLocation(prog, "c"));
+const upload = v => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); return { b, n: v.length / 6 }; };
+const hex = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+const tyre = width => { const m = mesh(); wheel(m, width); return upload(m.v); };
+const MESH = { world: upload(buildWorld()), me: upload(buildCar([0.75, 0.08, 0.1], false)), rival: upload(buildCar(hex(D.rivalColour), true)), front: tyre(0.32), rear: tyre(0.4) };
+
+const mul = (a, b) => { const o = new Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; };
+const move = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+const yaw = a => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; };
+const pitch = a => { const c = Math.cos(a), s = Math.sin(a); return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; };   // nose up
+function lens(aspect) { const f = 1 / Math.tan(0.5), n = 0.15, r = 5000; return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (r + n) / (n - r), -1, 0, 0, 2 * r * n / (n - r), 0]; }
+const IDENTITY = move(0, 0, 0);
+function draw3(part, model) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, part.b);
+  gl.vertexAttribPointer(gl.getAttribLocation(prog, "p"), 3, gl.FLOAT, false, 24, 0);
+  gl.vertexAttribPointer(gl.getAttribLocation(prog, "c"), 3, gl.FLOAT, false, 24, 12);
+  gl.uniformMatrix4fv(U.model, false, model); gl.drawArrays(gl.TRIANGLES, 0, part.n);
+}
+function drawWheels(base, steer, spin, rear) {
+  for (const z of [-0.82, 0.82]) {
+    draw3(MESH.front, mul(mul(mul(base, move(1.7, 0.36, z)), yaw(steer)), pitch(-spin)));
+    if (rear) draw3(MESH.rear, mul(mul(base, move(-1.8, 0.36, z)), pitch(-spin)));
+  }
+}
+const slopeAt = i => { const a = T[mod(i - 2)], b = T[mod(i + 2)]; return Math.atan2(b[2] - a[2], 4 * LEN / N); };
+
+let spin = 0, tilt = 0, nod = 0, shake = 0;
+const head = { yaw: 0, pitch: 0, lean: 0 };      // where the driver looks: left, up (radians) and left (metres)
+function draw(dt) {
+  const W = innerWidth, H = innerHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+  for (const c of [glc, $("cockpit")]) if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  gl.viewport(0, 0, glc.width, glc.height); gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(...SKY, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const facing = Math.cos(car.head - Math.atan2(TAN[car.at.i][1], TAN[car.at.i][0]));
+  tilt += (slopeAt(car.at.i) * facing - tilt) * Math.min(1, dt * 8);
+  nod += ((car.gas * 0.004 - car.brake * 0.012) - nod) * Math.min(1, dt * 6);
+  shake = Math.abs(car.at.lat) > ROAD ? Math.min(1, car.v / 30) * 0.03 * (Math.random() - 0.5) : car.v / 90 * 0.004 * (Math.random() - 0.5);
+  const wantHead = cam.head || { yaw: car.steer * 0.1, pitch: 0, lean: car.steer * 0.04 };   // without a webcam, look into the corner
+  for (const k in head) head[k] += (wantHead[k] - head[k]) * Math.min(1, dt * 10);
+  spin = (spin + (running ? car.v * dt : 0) / 0.36) % (2 * Math.PI);
+  const body = mul(mul(move(car.x, car.at.z, -car.y), yaw(car.head)), pitch(tilt));
+
+  // Camera at the driver's eyes. The view is the inverse of: body, eye position, nod, then turn to look along +x.
+  const pa = -(tilt + nod - 0.03), ey = 1.0 + shake;
+  let view = mul(yaw(-car.head), move(-car.x, -car.at.z, car.y));
+  view = mul(pitch(pa), view);
+  view = mul(move(0.15, -ey, head.lean), view);
+  view = mul(pitch(-head.pitch), mul(yaw(-head.yaw), view));
+  view = mul(yaw(Math.PI / 2), view);                    // +x becomes -z, which is where WebGL looks
+  gl.uniformMatrix4fv(U.view, false, mul(lens(W / H), view)); gl.uniform3fv(U.sky, SKY);
+  draw3(MESH.world, IDENTITY);
+  const r = lapStart === null ? null : rivalAt(clock - lapStart);
+  if (r && Math.hypot(r.x - car.x, r.y - car.y) > 4.5) {        // no crash with the rival: it vanishes when you overlap
+    const base = mul(mul(move(r.x, r.z, -r.y), yaw(r.head)), pitch(slopeAt(locate(r.x, r.y, Math.floor(progress >= 0 ? mod(RT.findIndex(q => q > clock - lapStart) - 1) : 0)).i)));
+    draw3(MESH.rival, base); drawWheels(base, 0, clock * 200, true);
+  }
+  draw3(MESH.me, body); drawWheels(body, car.steer * 0.3, spin, false);
+  drawCockpit(W, H, dpr); drawMap(r); panel();
+}
+
+// ---------- cockpit, drawn flat over the 3D view ----------
+const GEARS = [0, 26, 37, 48, 59, 70, 80, 89, 200];      // m/s where each gear ends
+function engine() { let g = 1; while (car.v > GEARS[g]) g++; const lo = g === 1 ? 0 : GEARS[g - 1] * 0.68; return { gear: g, revs: clamp((car.v - lo) / (Math.min(GEARS[g], 98) - lo), 0.12, 1) }; }
+const cc = $("cockpit").getContext("2d");
+function drawCockpit(W, H, dpr) {
+  const c = cc, u = Math.min(H / 800, W / 1000), { gear, revs } = engine();
+  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  const focal = H / 2 / Math.tan(0.5), sx = focal * Math.tan(head.yaw) + 180 * u * head.lean, sy = focal * Math.tan(head.pitch);
+  c.save(); c.translate(W / 2 + sx, H + sy); c.scale(u, u);
+  const half = (W / 2 + Math.abs(sx)) / u;
+  // halo: a hoop above and a thin pillar in the middle
+  c.strokeStyle = "#15171b"; c.lineCap = "round";
+  c.lineWidth = 34; c.beginPath(); c.moveTo(-half - 40, -560); c.quadraticCurveTo(-half * 0.6, -742, 0, -746); c.quadraticCurveTo(half * 0.6, -742, half + 40, -560); c.stroke();
+  c.fillStyle = "#15171b99"; c.beginPath(); c.moveTo(-15, -740); c.lineTo(15, -740); c.lineTo(8, -330); c.lineTo(-8, -330); c.fill();
+  // cockpit sides
+  c.fillStyle = "#1b1d22"; c.beginPath(); c.moveTo(-half, 300); c.lineTo(-half, -190); c.quadraticCurveTo(-330, -235, -230, -150); c.lineTo(-200, 300); c.fill();
+  c.beginPath(); c.moveTo(half, 300); c.lineTo(half, -190); c.quadraticCurveTo(330, -235, 230, -150); c.lineTo(200, 300); c.fill();
+  // steering wheel
+  c.translate(0, -120); c.rotate(-car.steer * 1.5);
+  c.fillStyle = "#23262d"; c.strokeStyle = "#0c0d10"; c.lineWidth = 6;
+  c.beginPath(); c.roundRect(-150, -85, 300, 175, 34); c.fill(); c.stroke();
+  c.fillStyle = "#101114"; for (const s of [-1, 1]) { c.beginPath(); c.roundRect(s * 168 - 24, -78, 48, 165, 22); c.fill(); }
+  c.fillStyle = "#05070a"; c.beginPath(); c.roundRect(-82, -50, 164, 100, 8); c.fill();
+  for (let k = 0; k < 12; k++) {
+    c.fillStyle = revs * 12 > k + 0.5 ? (k < 5 ? "#2fdc5a" : k < 9 ? "#ff3b30" : "#4aa3ff") : "#33373f";
+    c.beginPath(); c.arc(-88 + k * 16, -66, 5.5, 0, 7); c.fill();
+  }
+  c.fillStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "middle";
+  c.font = "700 56px system-ui"; c.fillText(car.v < 0.5 && !car.gas ? "N" : gear, 0, -8);
+  c.font = "600 24px system-ui"; c.fillText(Math.round(car.v * 3.6), 0, 34);
+  c.fillStyle = "#2fdc5a"; c.fillRect(66, 44 - 88 * car.gas, 9, 88 * car.gas);
+  c.fillStyle = "#ff3b30"; c.fillRect(-75, 44 - 88 * car.brake, 9, 88 * car.brake);
+  [["#e8c21a", -112, -30], ["#3a7bd5", -112, 10], ["#d33", 112, -30], ["#3bb55a", 112, 10]].forEach(([k, x, y]) => { c.fillStyle = k; c.beginPath(); c.arc(x, y, 11, 0, 7); c.fill(); });
+  c.fillStyle = "#c33"; for (const s of [-1, 1]) { c.beginPath(); c.roundRect(s * 168 - 20, -40, 40, 70, 18); c.fill(); }   // gloves
+  c.restore();
+}
+
+const mapC = $("map"), mc = mapC.getContext("2d"); mapC.width = 400; mapC.height = 280;
+const ext = [0, 1].map(k => [Math.min(...T.map(p => p[k])), Math.max(...T.map(p => p[k]))]);
+const ms = Math.min(370 / (ext[0][1] - ext[0][0]), 250 / (ext[1][1] - ext[1][0]));
+const onMap = (x, y) => [200 + (x - (ext[0][0] + ext[0][1]) / 2) * ms, 140 - (y - (ext[1][0] + ext[1][1]) / 2) * ms];
+function drawMap(r) {
+  mc.clearRect(0, 0, 400, 280); mc.beginPath(); T.forEach(p => mc.lineTo(...onMap(p[0], p[1]))); mc.closePath();
+  mc.lineWidth = 6; mc.strokeStyle = "#a5afbd"; mc.stroke();
+  const dot = (x, y, col) => { mc.beginPath(); mc.arc(...onMap(x, y), 9, 0, 7); mc.fillStyle = col; mc.fill(); mc.lineWidth = 3; mc.strokeStyle = "#fff"; mc.stroke(); };
+  if (r) dot(r.x, r.y, "#" + D.rivalColour);
+  dot(car.x, car.y, "#e02020");
+}
+function panel() {
+  $("now").textContent = lapStart === null ? "-" : fmt(clock - lapStart) + (clean ? "" : " *");
+  $("gap").textContent = gap === null ? "-" : `${gap >= 0 ? "+" : "-"}${Math.abs(gap).toFixed(2)}`;
+  $("gap").style.color = gap === null ? "" : gap > 0 ? "#ff9a8f" : "#7be495";
+  $("last").textContent = lastLap ? fmt(lastLap.time) + (lastLap.clean ? "" : " *") : "-";
+  $("best").textContent = best === null ? "-" : fmt(best);
+}
+let noteUntil = 0;
+function say(text, seconds) { $("note").textContent = text; noteUntil = performance.now() + seconds * 1000; }
+
+// ---------- sound ----------
+let audio = null, muted = false;
+function sound() {
+  if (!audio) {
+    const ctx = new AudioContext(), out = ctx.createGain(), low = ctx.createBiquadFilter(); out.gain.value = 0;
+    low.type = "lowpass"; low.connect(out); out.connect(ctx.destination);
+    const osc = [1, 2.01].map(k => { const o = ctx.createOscillator(); o.type = "sawtooth"; o.connect(low); o.start(); return [o, k]; });
+    audio = { ctx, out, low, osc };
+  }
+  const { revs } = engine(), at = audio.ctx.currentTime, hz = 90 + 260 * revs;
+  audio.osc.forEach(([o, k]) => o.frequency.setTargetAtTime(hz * k, at, 0.03));
+  audio.low.frequency.setTargetAtTime(500 + 2200 * car.gas, at, 0.05);
+  audio.out.gain.setTargetAtTime(muted || !running ? 0 : 0.03 + 0.05 * car.gas, at, 0.05);
+}
+
+// ---------- keys and the main loop ----------
+const held = new Set();
+const KEYS = { ArrowUp: "gas", KeyW: "gas", ArrowDown: "brake", KeyS: "brake", ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
+let running = false;
+function run(on) { running = on; $("help").style.display = on ? "none" : ""; if (!on && audio) sound(); }
+addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = KEYS[e.code];
+  if (k) { held.add(e.code); e.preventDefault(); if (k === "gas" && !running) run(true); }
+  else if (e.repeat) return;
+  else if (e.code === "KeyR") { const p = progress; place(car.at.s); clean = false; progress = p; }
+  else if (e.code === "Enter") { restart(); run(true); }
+  else if (e.code === "KeyC") cam.zero = null;
+  else if (e.code === "KeyM") muted = !muted;
+  else if (e.code === "KeyP") run(!running);
+});
+addEventListener("keyup", e => held.delete(e.code));
+addEventListener("blur", () => { held.clear(); run(false); });
+const down = name => [...held].some(c => KEYS[c] === name) ? 1 : 0;
+
+// ---------- webcam: your hands steer, your head looks around ----------
+const TRACKER = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
+const MODELS = "https://storage.googleapis.com/mediapipe-models";
+const FULL_TURN = 50 * Math.PI / 180;        // tilt your hands this far for full steering
+const cam = { on: false, gas: 0, brake: 0, steer: 0, head: null, zero: null, hands: null, face: null, seen: 0 };
+
+async function startCam() {
+  const text = t => { $("camHelp").textContent = t; };
+  $("camButton").disabled = true;
+  try {
+    text("Asking for the camera...");
+    const video = $("video");
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, frameRate: 30 }, audio: false });
+    await video.play();
+    text("Loading the hand and face tracker (about 25 MB)...");
+    await loadTracker();
+    cam.on = true; $("camBox").style.display = "block"; $("camButton").style.display = "none";
+    text("Hold both hands up as if on a wheel. Closed fists accelerate, open hands brake, one of each rolls. Tilt your hands to steer. The arrow keys still work.");
+  } catch (e) {
+    $("video").srcObject?.getTracks().forEach(t => t.stop());
+    $("camButton").disabled = false;
+    text(e.name === "NotAllowedError" ? "The browser was not allowed to use the camera. Allow it and try again, or drive with the keyboard."
+       : e.name === "NotFoundError" ? "No camera was found. You can still drive with the keyboard."
+       : e.name === "NotReadableError" ? "Another app is using the camera. Close it and try again, or drive with the keyboard."
+       : "The tracker could not be loaded. It needs an internet connection. You can still drive with the keyboard.");
+    console.error(e);
+  }
+}
+// Each tracker takes tens of milliseconds per picture, so each runs in a worker and the game keeps drawing.
+const WORKER = `
+  let task;
+  onmessage = async ({ data }) => {
+    try {
+      if (data.kind) {
+        const lib = await import(data.lib + "/vision_bundle.mjs");
+        task = await lib[data.kind].createFromOptions(await lib.FilesetResolver.forVisionTasks(data.lib + "/wasm"),
+          { baseOptions: { modelAssetPath: data.model, delegate: "CPU" }, runningMode: "VIDEO", ...data.options });
+        postMessage({ ready: true });
+      } else {
+        const r = task.detectForVideo(data.picture, data.now);
+        data.picture.close();
+        postMessage({ hands: r.landmarks, face: r.facialTransformationMatrixes?.[0]?.data });
+      }
+    } catch (e) { postMessage({ error: String(e) }); }
+  };`;
+function tracker(kind, model, options, use) {
+  return new Promise((ready, fail) => {
+    const worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: "text/javascript" })));
+    const t = { worker, busy: false, frame: -1 };
+    worker.onerror = fail;
+    worker.onmessage = ({ data }) => {
+      t.busy = false;
+      if (data.ready) ready(t); else if (data.error) { fail(new Error(data.error)); console.error(data.error); } else use(data);
+    };
+    worker.postMessage({ kind, lib: TRACKER, model: `${MODELS}/${model}`, options });
+  });
+}
+async function loadTracker() {
+  [cam.hands, cam.face] = await Promise.all([
+    tracker("HandLandmarker", "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", { numHands: 2 },
+      r => readHands(r.hands, $("video").videoWidth / $("video").videoHeight, performance.now())),
+    tracker("FaceLandmarker", "face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      { numFaces: 1, outputFacialTransformationMatrixes: true }, r => readFace(r.face)),
+  ]);
+}
+function watch(now) {
+  const video = $("video");
+  for (const t of [cam.hands, cam.face]) {
+    if (t.busy || video.currentTime === t.frame) continue;
+    t.busy = true; t.frame = video.currentTime;
+    createImageBitmap(video).then(picture => t.worker.postMessage({ picture, now }, [picture]), () => { t.busy = false; });
+  }
+}
+// The picture is not mirrored: your left hand is on its right side.
+function readHands(hands, aspect, now) {
+  const flat = hands.map(h => h.map(p => [p.x * aspect, p.y]));
+  const mid = h => [0, 5, 17].reduce((s, i) => [s[0] + h[i][0] / 3, s[1] + h[i][1] / 3], [0, 0]);
+  const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const open = h => [8, 12, 16, 20].filter(i => far(h[i], h[0]) > 1.15 * far(h[i - 2], h[0])).length >= 3;   // fingertips beyond their middle joints
+  let words = "Show both hands";
+  if (flat.length === 2) {
+    const [a, b] = flat.map(h => ({ p: mid(h), open: open(h) })).sort((m, n) => m.p[0] - n.p[0]);
+    const tilt = Math.atan2(b.p[1] - a.p[1], b.p[0] - a.p[0]), size = Math.max(0, Math.abs(tilt) - 0.05) / (FULL_TURN - 0.05);
+    cam.steer += (Math.sign(tilt) * Math.min(1, size) ** 1.3 - cam.steer) * 0.6;
+    cam.gas = !a.open && !b.open ? 1 : 0; cam.brake = a.open && b.open ? 1 : 0; cam.seen = now;
+    words = cam.gas ? "Accelerating" : cam.brake ? "Braking" : "Rolling";
+  } else if (now - cam.seen > 300) { cam.gas = cam.brake = 0; cam.steer *= 0.8; }
+  $("camText").textContent = words;
+  const c = $("marks").getContext("2d"); c.clearRect(0, 0, 320, 240); c.fillStyle = "#7be495";
+  for (const h of hands) for (const p of h) { c.beginPath(); c.arc(p.x * 320, p.y * 240, 3.5, 0, 7); c.fill(); }
+}
+function readFace(m) {      // m is the 4x4 pose of the face, column by column
+  if (!m) { cam.head = null; return; }
+  const now = { yaw: Math.atan2(m[8], m[10]), pitch: Math.asin(clamp(m[9], -1, 1)), lean: m[12] / 100 };
+  if (!cam.zero) cam.zero = now;
+  const ease = (v, dead) => Math.sign(v) * Math.max(0, Math.abs(v) - dead), z = cam.zero;
+  cam.head = { yaw: clamp(1.8 * ease(now.yaw - z.yaw, 0.04), -1.2, 1.2), pitch: clamp(ease(now.pitch - z.pitch, 0.05), -0.4, 0.4),
+               lean: clamp(now.lean - z.lean, -0.2, 0.2) };
+}
+$("camButton").onclick = e => { e.target.blur(); startCam(); };
+
+const DT = 1 / 120;
+let before = null, spare = 0;
+function frame(now) {
+  const dt = before === null ? 0 : Math.min(0.1, (now - before) / 1000); before = now;
+  if (running) {
+    const keys = { gas: down("gas"), brake: down("brake"), steer: down("left") - down("right") };
+    const pedals = keys.gas || keys.brake ? keys : cam, input = { gas: pedals.gas, brake: pedals.brake, steer: keys.steer || cam.steer };
+    for (spare += dt; spare >= DT; spare -= DT) step(input, DT);
+    sound();
+  }
+  if (now > noteUntil) $("note").textContent = running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
+  if (cam.on) watch(now);
+  draw(running || cam.on ? dt : 0);
+  requestAnimationFrame(frame);
+}
+document.title = `Drive ${D.title}`;
+$("title").textContent = `Drive ${D.title}`;
+$("intro").textContent = `Race against ${D.rival}'s fastest lap, ${fmt(D.rivalLap)}. The rival sets off when you first cross the white line.`;
+$("gapName").textContent = `Gap to ${D.rival}`; $("rivalName").textContent = `${D.rival}'s lap`; $("rival").textContent = fmt(D.rivalLap);
+restart();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
