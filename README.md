@@ -26,7 +26,7 @@ To download a different race, pass its year and country, such as `python src/fet
 
 ### Driving
 
-`drive.py` puts you in the cockpit on the track from the race data, against the real fastest lap. Drive with the arrow keys or WASD, or press **Drive with my webcam**: hold both hands up as if on a wheel and tilt them to steer, close your fists to accelerate, open your hands to brake, and turn your head to look around. The webcam needs an internet connection to load the hand and face tracker (MediaPipe), and the video stays on your computer.
+`drive.py` puts you in the cockpit on the track from the race data, against the real fastest lap. Drive with the arrow keys or WASD, or press **Drive with my webcam**: hold both hands up as if gripping a wheel and tilt it to steer, open your right hand to accelerate or your left hand to brake, and turn your head to look around. Holding on with both hands just rolls. The webcam needs an internet connection to load the hand and face tracker (MediaPipe), and the video stays on your computer.
 
 The road is a fixed 13 m wide and follows the line the fastest car drove. The car's physics are simplified, not a model of a real car.
 

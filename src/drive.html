@@ -24,24 +24,29 @@
   #mapBox { right: 14px; padding: 6px; }
   #map { position: static; width: 200px; height: 140px; display: block; }
   #camBox { right: 14px; top: 182px; padding: 6px; width: 212px; display: none; }
-  #camBox div { position: relative; height: 150px; }
+  .menu #camBox { width: 324px; z-index: 2; }
+  #camBox div:first-child { position: relative; aspect-ratio: 4 / 3; }
+  #turn { position: relative; height: 8px; margin: 6px 4px 0; background: #333a46; border-radius: 4px; overflow: hidden; }
+  #turnBar { position: absolute; top: 0; bottom: 0; background: #8fc0ff; }
+  #turnText { margin: 2px 4px 0; font-size: 14px; text-align: center; }
   #camBox video, #camBox canvas { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); }
   #camText { margin: 4px 4px 0; font-size: 14px; }
   button { font: inherit; color: inherit; background: #2a303a; border: 1px solid #465061; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
   #note { position: fixed; top: 20%; width: 100%; text-align: center; font-size: 26px; font-weight: 600;
           text-shadow: 0 1px 6px #000; pointer-events: none; }
   #help { position: fixed; inset: 0; display: grid; place-items: center; background: #14171c99; }
-  #help > div { background: #14171c; border-radius: 10px; padding: 22px 30px; max-width: 460px;
+  #help > div { background: #14171c; border-radius: 10px; padding: 22px 30px; max-width: 500px;
                  max-height: 96vh; overflow-y: auto; box-sizing: border-box; }
   .credit { font-size: 13px; color: #a5afbd; }
   a { color: #8fc0ff; }
   #start { background: #b3201c; border-color: #e0554f; font-weight: 600; padding: 8px 26px; }
   h1 { margin: 0 0 6px; font-size: 22px; }
-  td { padding: 3px 16px 3px 0; }
+  td { padding: 2px 14px 2px 0; font-size: 14px; }
+  #help p { margin: 10px 0; }
   kbd { background: #2a303a; border: 1px solid #465061; border-radius: 4px; padding: 1px 7px; font: inherit; }
 </style>
 </head>
-<body>
+<body class="menu">
 <canvas id="gl"></canvas>
 <div class="panel" id="times">
   <div><span>This lap</span><b id="now">-</b></div>
@@ -52,26 +57,29 @@
 </div>
 <div class="panel" id="tyres"><header><b id="kind"></b><span id="wear"></span></header><div id="corners"></div><small>Simulated tyres, not race data</small></div>
 <div class="panel" id="mapBox"><canvas id="map"></canvas></div>
-<div class="panel" id="camBox"><div><video id="video" muted playsinline></video><canvas id="marks" width="320" height="240"></canvas></div><p id="camText"></p></div>
+<div class="panel" id="camBox"><div><video id="video" muted playsinline></video><canvas id="marks" width="320" height="240"></canvas></div><p id="camText"></p><div id="turn"><i id="turnBar"></i></div><p id="turnText"></p></div>
 <div id="note"></div>
 <div id="help"><div>
   <h1 id="title"></h1>
   <p id="intro">Building the track...</p>
+  <p><button id="camButton">Drive with my webcam</button></p>
+  <p id="camHelp">Steer with your hands as if holding a wheel, open your right hand to accelerate and your left to brake, and turn your head to look around. The video stays on this computer.</p>
+  <p><button id="start">Start</button> or press accelerate</p>
   <table>
     <tr><td><kbd>&uarr;</kbd> or <kbd>W</kbd></td><td>Accelerate</td></tr>
     <tr><td><kbd>&darr;</kbd> or <kbd>S</kbd></td><td>Brake</td></tr>
     <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> or <kbd>A</kbd> <kbd>D</kbd></td><td>Steer</td></tr>
     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>New soft, medium or hard tyres</td></tr>
+    <tr><td><kbd>H</kbd></td><td>Steering help on or off</td></tr>
     <tr><td><kbd>R</kbd></td><td>Put the car back on the track</td></tr>
     <tr><td><kbd>Enter</kbd></td><td>Start again from the beginning</td></tr>
     <tr><td><kbd>M</kbd></td><td>Sound on or off</td></tr>
     <tr><td><kbd>P</kbd></td><td>Pause</td></tr>
-    <tr><td><kbd>C</kbd></td><td>Webcam: set where straight ahead is</td></tr>
+    <tr><td><kbd>C</kbd></td><td>Webcam: hold your hands and head straight, then press</td></tr>
   </table>
   <p id="picks">Tyres: </p>
-  <p><button id="camButton">Drive with my webcam</button></p>
-  <p id="camHelp">Steer by holding your hands up as if on a wheel, and look around by turning your head. The video stays on this computer.</p>
-  <p><button id="start">Start</button> or press accelerate</p>
+  <p id="feel">Steering: </p>
+  <p><label><input type="checkbox" id="helpBox" checked> Steering help: the car follows part of each bend for you</label></p>
   <p class="credit"><!--LINK-->Race data from <a href="https://openf1.org">OpenF1</a>, licensed <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> and adapted. An unofficial fan project, not affiliated with Formula 1.</p>
 </div></div>
 <script>
@@ -117,7 +125,7 @@ const car = {};
 function place(s) {      // stand still on the track, s metres round
   s = ((s % LEN) + LEN) % LEN;
   let i = 0; while (S[i + 1] <= s) i++;
-  Object.assign(car, { x: T[i][0], y: T[i][1], head: Math.atan2(TAN[i][1], TAN[i][0]), v: 0, steer: 0, gas: 0, brake: 0, slide: 0, i });
+  Object.assign(car, { x: T[i][0], y: T[i][1], head: Math.atan2(TAN[i][1], TAN[i][0]), v: 0, steer: 0, wheel: 0, gas: 0, brake: 0, slide: 0, i });
   car.at = locate(car.x, car.y, i);
 }
 
@@ -145,18 +153,34 @@ function useTyres(lateral, push, slow, ds, dt) {      // lateral: + is a left tu
 let clock, lapStart, progress, clean, lastLap = null, best = null, gap = null;
 function restart() { place(-150); fit(tyre.kind); clock = 0; lapStart = null; progress = -150; clean = true; gap = null; }
 
+// Steering help: the turn that keeps the car where it is across the road. You add the rest.
+const feel = { help: true, quick: 1 };
+function laneCurve() {
+  const { i, f, s, lat } = car.at, dir = Math.atan2(TAN[i][1], TAN[i][0]), off = Math.atan2(Math.sin(car.head - dir), Math.cos(car.head - dir));
+  if (Math.abs(lat) > 12 || Math.abs(off) > 1) return 0;
+  const reach = 8 + 0.4 * car.v, k = (s + reach) / LEN * N, j = mod(Math.floor(k));
+  const [x, y] = side_({ i: j, f: k - Math.floor(k) }, clamp(lat, 1.2 - ROAD, ROAD - 1.2));
+  const angle = Math.atan2(y - car.y, x - car.x) - car.head;
+  return 2 * Math.sin(angle) / reach * Math.min(1, car.v / 8);
+}
+
 // One physics step. input: gas and brake 0..1, steer -1 (right) .. 1 (left)
 function step(input, dt) {
   const ramp = (now, want, up, down) => now + clamp(want - now, -down * dt, up * dt);
   car.gas = ramp(car.gas, input.gas, 4, 8);
   car.brake = ramp(car.brake, input.brake, 6, 10);
+  // Keys are all or nothing, so the wheel turns gradually, and more slowly at speed. Hands are already smooth.
   const turning = Math.abs(input.steer) > Math.abs(car.steer) && input.steer * car.steer >= 0;
-  car.steer = ramp(car.steer, input.steer, turning ? 2.6 : 5, turning ? 2.6 : 5);
+  const rate = input.analog ? 12 : feel.quick * (turning ? 3.4 - 1.6 * Math.min(1, car.v / 75) : 6);
+  car.steer = ramp(car.steer, input.steer, rate, rate);
 
   const off = Math.abs(car.at.lat) > ROAD + 1.5, g = 9.81, v = car.v;
   const maxAcc = CAR.grip * tyreGrip() * (off ? 0.5 : 1) * (g + CAR.downforce * v * v / CAR.mass);   // all the tyres can give
   // Full steering asks for a little more than the tyres can give at this speed.
-  const curve = car.steer * Math.min(Math.tan(0.35) / CAR.wheelbase, 1.12 * maxAcc / Math.max(v * v, 1));
+  const full = Math.min(Math.tan(0.35) / CAR.wheelbase, 1.12 * maxAcc / Math.max(v * v, 1));
+  const asked = car.steer * Math.abs(car.steer) ** 0.4;      // small movements make small corrections
+  const curve = clamp(asked * full + (feel.help ? 0.7 * (1 - 0.5 * Math.abs(asked)) * laneCurve() : 0), -full, full);
+  car.wheel = curve / full;
   const push = Math.min(car.gas * CAR.power / (CAR.mass * Math.max(v, 12)), maxAcc * 0.6);
   const slow = car.brake * maxAcc;
   let along = push - slow;
@@ -595,15 +619,15 @@ function draw(dt) {
   tilt += (slopeAt(car.at.i) * facing - tilt) * Math.min(1, dt * 8);
   nod += ((car.gas * 0.004 - car.brake * 0.012) - nod) * Math.min(1, dt * 6);
   shake = Math.abs(car.at.lat) > ROAD ? Math.min(1, car.v / 30) * 0.02 * (Math.random() - 0.5) : car.v / 90 * 0.0025 * (Math.random() - 0.5);
-  const wantHead = cam.head || { yaw: car.steer * 0.1, pitch: 0, lean: car.steer * 0.04 };   // without a webcam, look into the corner
+  const wantHead = cam.head || { yaw: car.wheel * 0.1, pitch: 0, lean: car.wheel * 0.04 };   // without a webcam, look into the corner
   for (const k in head) head[k] += (wantHead[k] - head[k]) * Math.min(1, dt * 10);
   spin = (spin + (running ? car.v * dt : 0) / 0.36) % (2 * Math.PI); ghostSpin = (ghostSpin + (running ? 200 * dt : 0)) % (2 * Math.PI);
 
   // Everything that moves: your car, wheel, arms, and the rival. No crash with the rival: it vanishes when you overlap.
   const body = chain(move(car.x, car.at.z, -car.y), yaw(car.head), pitch(tilt));
-  const helm = chain(move(0.34, 0.775, 0), pitch(-0.32), roll(-car.steer * 1.05));
+  const helm = chain(move(0.34, 0.775, 0), pitch(-0.32), roll(-car.wheel * 1.05));
   const arms = [-1, 1].map(s => [MESH.arm, mul(body, between(point(helm, [-0.045, -0.045, s * 0.194]), [-0.33, 0.6, s * 0.27], 0.042))]);
-  const mine = [[MESH.me, body], [MESH.helm, mul(body, helm)], ...arms, ...wheels(body, car.steer * 0.3, spin, false)];
+  const mine = [[MESH.me, body], [MESH.helm, mul(body, helm)], ...arms, ...wheels(body, car.wheel * 0.3, spin, false)];
   const r = lapStart === null ? null : rivalAt(clock - lapStart), other = [];
   if (r && Math.hypot(r.x - car.x, r.y - car.y) > 5) { const base = chain(move(r.x, r.z, -r.y), yaw(r.head), pitch(slopeAt(r.i))); other.push([MESH.rival, base], ...wheels(base, 0, ghostSpin, true)); }
 
@@ -654,6 +678,12 @@ for (const [name, { css }] of Object.entries(TYRES)) {
   const e = document.createElement("button"); e.className = "pick"; e.textContent = name; e.style.borderLeftColor = css;
   e.onclick = () => { choose(name); e.blur(); }; $("picks").append(e);
 }
+for (const [name, quick] of [["Gentle", 0.7], ["Normal", 1], ["Quick", 1.4]]) {
+  const e = document.createElement("button"); e.className = "pick"; e.textContent = name; e.setAttribute("aria-pressed", quick === 1);
+  e.onclick = () => { feel.quick = quick; for (const o of $("feel").children) o.setAttribute("aria-pressed", o === e); e.blur(); }; $("feel").append(e);
+}
+function setHelp(on) { feel.help = on; $("helpBox").checked = on; if (running) say(`Steering help ${on ? "on" : "off"}`, 2); }
+$("helpBox").onchange = e => { setHelp(e.target.checked); e.target.blur(); };
 function choose(kind) {      // changing tyres during a lap means that lap does not count
   fit(kind); if (lapStart !== null) clean = false;
   for (const e of $("picks").children) e.setAttribute("aria-pressed", e.textContent === kind);
@@ -706,7 +736,7 @@ function sound() {
 const held = new Set();
 const KEYS = { ArrowUp: "gas", KeyW: "gas", ArrowDown: "brake", KeyS: "brake", ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
 let running = false;
-function run(on) { running = on; $("help").style.display = on ? "none" : ""; if (!on && audio) sound(); }
+function run(on) { running = on; document.body.className = on ? "" : "menu"; $("help").style.display = on ? "none" : ""; if (!on && audio) sound(); }
 addEventListener("keydown", e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = KEYS[e.code];
@@ -714,7 +744,8 @@ addEventListener("keydown", e => {
   else if (e.repeat) return;
   else if (e.code === "KeyR") { const p = progress; place(car.at.s); clean = false; progress = p; }
   else if (e.code === "Enter") { restart(); run(true); }
-  else if (e.code === "KeyC") cam.zero = null;
+  else if (e.code === "KeyC") { if (cam.on) cam.learning = []; cam.zero = null; }
+  else if (e.code === "KeyH") setHelp(!feel.help);
   else if (/^Digit[123]$/.test(e.code)) choose(Object.keys(TYRES)[e.code[5] - 1]);
   else if (e.code === "KeyM") muted = !muted;
   else if (e.code === "KeyP") run(!running);
@@ -726,8 +757,9 @@ const down = name => [...held].some(c => KEYS[c] === name) ? 1 : 0;
 // ---------- webcam: your hands steer, your head looks around ----------
 const TRACKER = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
 const MODELS = "https://storage.googleapis.com/mediapipe-models";
-const FULL_TURN = 50 * Math.PI / 180;        // tilt your hands this far for full steering
-const cam = { on: false, gas: 0, brake: 0, steer: 0, head: null, zero: null, hands: null, face: null, seen: 0 };
+const FULL_TURN = 40 * Math.PI / 180;        // tilt your hands this far for full steering
+const cam = { on: false, gas: 0, brake: 0, steer: 0, head: null, zero: null, hands: null, face: null, seen: 0, tilt: 0, speed: 0, at: 0,
+              right: null, left: null, level: 0, learning: null };
 
 async function startCam() {
   const text = t => { $("camHelp").textContent = t; };
@@ -739,8 +771,8 @@ async function startCam() {
     await video.play();
     text("Loading the hand and face tracker (about 25 MB)...");
     await loadTracker();
-    cam.on = true; $("camBox").style.display = "block"; $("camButton").style.display = "none";
-    text("Hold both hands up as if on a wheel. Closed fists accelerate, open hands brake, one of each rolls. Tilt your hands to steer. The arrow keys still work.");
+    cam.on = true; cam.learning = []; $("camBox").style.display = "block"; $("camButton").style.display = "none";
+text("Now hold both hands up as if gripping a wheel, straight, until the picture says Rolling. Tilt the wheel to steer. Open your right hand to accelerate, your left hand to brake. Holding on with both hands just rolls. Try it in the picture on the right, then press Start.");
   } catch (e) {
     $("video").srcObject?.getTracks().forEach(t => t.stop());
     $("camButton").disabled = false;
@@ -782,7 +814,7 @@ function tracker(kind, model, options, use) {
 }
 async function loadTracker() {
   [cam.hands, cam.face] = await Promise.all([
-    tracker("HandLandmarker", "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", { numHands: 2 },
+    tracker("HandLandmarker", "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", { numHands: 2, minHandDetectionConfidence: 0.3, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 },
       r => readHands(r.hands, $("video").videoWidth / $("video").videoHeight, performance.now())),
     tracker("FaceLandmarker", "face_landmarker/face_landmarker/float16/1/face_landmarker.task",
       { numFaces: 1, outputFacialTransformationMatrixes: true }, r => readFace(r.face)),
@@ -791,28 +823,76 @@ async function loadTracker() {
 function watch(now) {
   const video = $("video");
   for (const t of [cam.hands, cam.face]) {
-    if (t.busy || video.currentTime === t.frame) continue;
-    t.busy = true; t.frame = video.currentTime;
+    if (t.busy || video.currentTime === t.frame || (t === cam.face && now - t.last < 90)) continue;      // hands matter most
+    t.busy = true; t.last = now; t.frame = video.currentTime;
     createImageBitmap(video).then(picture => t.worker.postMessage({ picture, now }, [picture]), () => { t.busy = false; });
   }
 }
-// The picture is not mirrored: your left hand is on its right side.
+// The picture is not mirrored: your right hand is on its left side. Angles are + when you turn left.
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 function readHands(hands, aspect, now) {
-  const flat = hands.map(h => h.map(p => [p.x * aspect, p.y]));
-  const mid = h => [0, 5, 17].reduce((s, i) => [s[0] + h[i][0] / 3, s[1] + h[i][1] / 3], [0, 0]);
-  const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-  const open = h => [8, 12, 16, 20].filter(i => far(h[i], h[0]) > 1.15 * far(h[i - 2], h[0])).length >= 3;   // fingertips beyond their middle joints
-  let words = "Show both hands";
-  if (flat.length === 2) {
-    const [a, b] = flat.map(h => ({ p: mid(h), open: open(h) })).sort((m, n) => m.p[0] - n.p[0]);
-    const tilt = Math.atan2(b.p[1] - a.p[1], b.p[0] - a.p[0]), size = Math.max(0, Math.abs(tilt) - 0.05) / (FULL_TURN - 0.05);
-    cam.steer += (Math.sign(tilt) * Math.min(1, size) ** 1.3 - cam.steer) * 0.6;
-    cam.gas = !a.open && !b.open ? 1 : 0; cam.brake = a.open && b.open ? 1 : 0; cam.seen = now;
-    words = cam.gas ? "Accelerating" : cam.brake ? "Braking" : "Rolling";
-  } else if (now - cam.seen > 300) { cam.gas = cam.brake = 0; cam.steer *= 0.8; }
-  $("camText").textContent = words;
-  const c = $("marks").getContext("2d"); c.clearRect(0, 0, 320, 240); c.fillStyle = "#7be495";
-  for (const h of hands) for (const p of h) { c.beginPath(); c.arc(p.x * 320, p.y * 240, 3.5, 0, 7); c.fill(); }
+  const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), found = hands.map(h => {
+    const q = h.map(p => [p.x * aspect, p.y]), line = (i, j) => ({ angle: Math.atan2(q[j][1] - q[i][1], q[j][0] - q[i][0]), size: far(q[i], q[j]) });
+    return { p: [0, 1].map(k => (q[0][k] + q[5][k] + q[17][k]) / 3), lines: [line(0, 9), line(5, 17)], size: far(q[0], q[9]) + far(q[5], q[17]),
+             reach: [8, 12, 16, 20].reduce((sum, i) => sum + far(q[i], q[0]) / far(q[i - 2], q[0]), 0) / 4 };      // over 1: fingers stretched out
+  }).sort((a, b) => a.p[0] - b.p[0]);
+  if (found.length === 2 && far(found[0].p, found[1].p) < 0.35 * found[0].size) found.pop();      // the same hand twice
+  let sides = ["right", "left"];
+  if (found.length === 1) {      // which one is it? The one that was last seen nearest to here
+    const near = k => cam[k] && now - cam[k].at < 1500 ? far(cam[k].p, found[0].p) : 9, x = found[0].p[0];
+    sides = [near("right") === near("left") ? (x < aspect / 2 ? "right" : "left") : near("right") < near("left") ? "right" : "left"];
+  }
+  found.forEach((h, k) => {
+    const old = cam[sides[k]], recent = old && now - old.at < 500;
+    const reach = recent ? old.reach + (h.reach - old.reach) * 0.6 : h.reach;
+    cam[sides[k]] = { ...h, reach, open: reach > (recent && old.open ? 1.12 : 1.22), rest: old?.rest, at: now };
+  });
+  const { right, left } = cam, fresh = h => h && now - h.at < 300, both = fresh(right) && fresh(left);
+  const across = () => Math.atan2(left.p[1] - right.p[1], left.p[0] - right.p[0]);
+
+  if (cam.learning && both && found.length === 2) {      // learn how you hold the wheel when it is straight
+    cam.learning.push([across(), ...[right, left].flatMap(h => h.lines.map(l => l.angle))]);
+    if (cam.learning.length >= 10) {
+      const mean = k => Math.atan2(...["sin", "cos"].map(f => cam.learning.reduce((sum, v) => sum + Math[f](v[k]), 0)));
+      cam.level = mean(0); right.rest = [mean(1), mean(2)]; left.rest = [mean(3), mean(4)]; cam.zero = cam.learning = null; cam.tilt = cam.speed = 0;
+    }
+  }
+  if (found.length && !cam.learning) {
+    // Two ways to steer, and the stronger one counts: one hand higher than the other, or both wrists tilted.
+    let slope = 0, turn = 0, weight = 0;
+    if (right && left && now - Math.min(right.at, left.at) < 2000) slope = wrap(across() - cam.level);
+    for (const h of [right, left]) if (fresh(h) && h.rest && !h.open) h.lines.forEach((l, k) => { turn += wrap(l.angle - h.rest[k]) * l.size; weight += l.size; });
+    turn = weight ? turn / weight : 0; turn = Math.sign(turn) * Math.max(0, Math.abs(turn) - 0.12);
+    const seen = clamp(Math.abs(slope) > 0.12 && slope * turn < 0 || Math.abs(slope) > Math.abs(turn) ? slope : turn, -1.3, 1.3);
+    const change = seen - cam.tilt, gap = (now - cam.at) / 1000;
+    if (gap > 0.4) { cam.tilt = seen; cam.speed = 0; }
+    else {                                 // steady hands are smoothed, quick turns come straight through
+      const old = cam.tilt; cam.tilt += change * clamp(0.35 + Math.abs(change) * 5, 0.35, 1);
+      cam.speed += ((cam.tilt - old) / Math.max(gap, 0.03) - cam.speed) * 0.5;
+    }
+    cam.at = cam.seen = now;
+  }
+  // Holding the wheel only steers. Like the pedals: open your right hand to accelerate, your left to brake.
+  cam.brake = !cam.learning && fresh(left) && left.open ? 1 : 0; cam.gas = !cam.learning && !cam.brake && fresh(right) && right.open ? 1 : 0;
+  const pedal = cam.gas ? "Accelerating" : cam.brake ? "Braking" : "Rolling", turned = Math.round(100 * Math.abs(cam.steer));
+  $("camText").textContent = cam.learning ? (both ? "Hold still..." : "Hold both hands up, with the wheel straight")
+    : !fresh(right) && !fresh(left) ? "I can't see your hands" : both ? pedal : `${pedal}. I can't see your ${fresh(right) ? "left" : "right"} hand`;
+  $("turnText").textContent = turned < 3 ? "Straight" : `${cam.steer > 0 ? "Left" : "Right"} ${turned}%`;
+  $("turnBar").style.left = `${50 - 50 * Math.max(0, cam.steer)}%`; $("turnBar").style.width = `${50 * Math.abs(cam.steer)}%`;
+
+  const c = $("marks").getContext("2d"); c.clearRect(0, 0, 320, 240); c.lineWidth = 3; c.lineCap = "round";
+  const spot = h => [h.p[0] / aspect * 320, h.p[1] * 240];
+  if (both) { c.strokeStyle = "#ffffffcc"; c.beginPath(); c.moveTo(...spot(right)); c.lineTo(...spot(left)); c.stroke(); }
+  for (const [h, colour] of [[right, "#2fdc5a"], [left, "#ff4b40"]]) if (fresh(h)) {
+    c.beginPath(); c.arc(...spot(h), 15, 0, 7); c.strokeStyle = colour; c.stroke(); if (h.open) { c.fillStyle = colour + "99"; c.fill(); }
+  }
+  c.fillStyle = "#fff"; for (const h of hands) for (const q of h) { c.beginPath(); c.arc(q.x * 320, q.y * 240, 2, 0, 7); c.fill(); }
+}
+// Every frame: move towards where the hands will be, to make up for the time the tracker takes.
+function easeHands(dt) {
+  const lost = performance.now() - cam.seen > 300, tilt = cam.tilt + clamp(cam.speed * 0.09, -0.2, 0.2);
+  const want = lost ? 0 : Math.sign(tilt) * Math.min(1, Math.max(0, Math.abs(tilt) - 0.03) * feel.quick / FULL_TURN);
+  cam.steer += (want - cam.steer) * (1 - Math.exp(-dt / (lost ? 0.25 : 0.045)));
 }
 function readFace(m) {      // m is the 4x4 pose of the face, column by column
   if (!m) { cam.head = null; return; }
@@ -831,12 +911,13 @@ function frame(now) {
   const dt = before === null ? 0 : Math.min(0.1, (now - before) / 1000); before = now;
   if (running) {
     const keys = { gas: down("gas"), brake: down("brake"), steer: down("left") - down("right") };
-    const pedals = keys.gas || keys.brake ? keys : cam, input = { gas: pedals.gas, brake: pedals.brake, steer: keys.steer || cam.steer };
+    const pedals = keys.gas || keys.brake ? keys : cam, input = { gas: pedals.gas, brake: pedals.brake, steer: keys.steer || cam.steer, analog: !keys.steer && cam.on };
+    if (cam.on) easeHands(dt);
     for (spare += dt; spare >= DT; spare -= DT) step(input, DT);
     sound();
   }
-  if (now > noteUntil) $("note").textContent = running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
-  if (cam.on) watch(now);
+  if (now > noteUntil) $("note").textContent = running && cam.on && cam.learning ? "Hold the wheel straight" : running && Math.abs(car.at.lat) > ROAD + 1.5 ? "Off the track" : "";
+  if (cam.on) { watch(now); if (!running) easeHands(dt); }
   draw(running || cam.on ? dt : 0);
   requestAnimationFrame(frame);
 }
