@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<canvas id="gl"></canvas><canvas id="cockpit"></canvas>
+<canvas id="gl"></canvas>
 <div class="panel" id="times">
   <div><span>This lap</span><b id="now">-</b></div>
   <div><span id="gapName"></span><span id="gap">-</span></div>
@@ -43,7 +43,7 @@
 <div id="note"></div>
 <div id="help"><div>
   <h1 id="title"></h1>
-  <p id="intro"></p>
+  <p id="intro">Building the track...</p>
   <table>
     <tr><td><kbd>&uarr;</kbd> or <kbd>W</kbd></td><td>Accelerate</td></tr>
     <tr><td><kbd>&darr;</kbd> or <kbd>S</kbd></td><td>Brake</td></tr>
@@ -139,7 +139,7 @@ function step(input, dt) {
     const [x, y] = side_(at, Math.sign(at.lat) * WALL), dir = Math.atan2(TAN[at.i][1], TAN[at.i][0]);
     const angle = Math.atan2(Math.sin(car.head - dir), Math.cos(car.head - dir));
     car.x = x; car.y = y;
-    if (angle * at.lat > 0) { car.v *= 1 - Math.min(0.9, Math.abs(Math.sin(angle))); car.head -= angle * Math.min(1, 6 * dt); }
+    if (angle * at.lat > 0) { car.v = Math.max(0, car.v * Math.max(0, Math.cos(angle)) - 6 * dt); car.head -= angle * Math.min(1, 6 * dt); }
     at = locate(x, y, at.i);
   }
   let ds = at.s - car.at.s;
@@ -169,62 +169,154 @@ function rivalAt(time) {
   if (time < 0 || time >= D.rivalLap) return null;
   let lo = 0, hi = N; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (RT[m] <= time) lo = m; else hi = m; }
   const f = (time - RT[lo]) / (RT[lo + 1] - RT[lo] || 1), a = T[lo], b = T[mod(lo + 1)];
-  return { x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, z: a[2] + (b[2] - a[2]) * f,
+  return { i: lo, x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, z: a[2] + (b[2] - a[2]) * f,
            head: Math.atan2(TAN[lo][1], TAN[lo][0]) };
 }
 
-// ---------- 3D: raw WebGL, coloured triangles only. World axes: x, height, -y ----------
-const glc = $("gl"), gl = glc.getContext("webgl", { antialias: true });
-const SKY = [0.62, 0.77, 0.9];
+// ---------- 3D: raw WebGL 2. World axes: x, height, -y. Cars: x forward, y up, z right, metres ----------
+const glc = $("gl"), gl = glc.getContext("webgl2", { antialias: true });
+if (!gl) { $("intro").textContent = "This browser cannot show 3D graphics (WebGL 2). Try Chrome or Edge."; throw new Error("no WebGL 2"); }
+const PLAIN = 0, ASPHALT = 1, GRASS = 2, PAINT = 3, LEAF = 4, CROWD = 5, SCREEN = 6, RUBBER = 7, GRAVEL = 8;
 const rnd = (seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647)(7);
-function mesh() {
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+// A mesh collects triangles: position, normal, colour, material. The shader turns normals towards the viewer.
+function mesh(pick) {
   const v = [];
-  const tri = (a, b, c, col) => { for (const p of [a, b, c]) v.push(p[0], p[1], p[2], col[0], col[1], col[2]); };
-  return { v, tri, quad: (a, b, c, d, col) => { tri(a, b, c, col); tri(a, c, d, col); } };
+  const tri = (a, b, c, col, mat = PLAIN, na, nb, nc) => {
+    if (!na) na = nb = nc = unit(cross(sub(b, a), sub(c, a)));
+    (pick ? pick(a) : v).push(a[0], a[1], a[2], na[0], na[1], na[2], col[0], col[1], col[2], mat, b[0], b[1], b[2], nb[0], nb[1], nb[2], col[0], col[1], col[2], mat,
+      c[0], c[1], c[2], nc[0], nc[1], nc[2], col[0], col[1], col[2], mat);
+  };
+  return { v, tri, quad: (a, b, c, d, col, mat, na, nb, nc, nd) => { tri(a, b, c, col, mat, na, nb, nc); tri(a, c, d, col, mat, na, nc, nd); } };
 }
+// A smooth skin over rings of points; both ends are closed.
+function skin(m, rings, col, mat, caps = true) {
+  const R = rings.length, n = rings[0].length, at = (s, k) => rings[clamp(s, 0, R - 1)][(k + n) % n];
+  const normal = (s, k) => unit(cross(sub(at(s + 1, k), at(s - 1, k)), sub(at(s, k + 1), at(s, k - 1))));
+  for (let s = 0; s < R - 1; s++) for (let k = 0; k < n; k++)
+    m.quad(at(s, k), at(s + 1, k), at(s + 1, k + 1), at(s, k + 1), col, mat, normal(s, k), normal(s + 1, k), normal(s + 1, k + 1), normal(s, k + 1));
+  if (caps) for (const s of [0, R - 1]) for (let k = 1; k < n - 1; k++) m.tri(at(s, 0), at(s, k), at(s, k + 1), col, mat);
+}
+// Rounded body along x. sections: [x, centre height, half width, half height, centre z]; square: 2 = oval, more = boxier
+function loft(m, sections, col, mat = PAINT, square = 3, n = 20) {
+  const bend = c => Math.sign(c) * Math.abs(c) ** (2 / square);
+  skin(m, sections.map(([x, y, hw, hh, z = 0]) => [...Array(n).keys()].map(k => {
+    const a = (k + 0.5) * 2 * Math.PI / n; return [x, y + hh * bend(Math.sin(a)), z + hw * bend(Math.cos(a))];
+  })), col, mat);
+}
+function tube(m, pts, r, col, mat = PLAIN, n = 10) {
+  skin(m, pts.map((p, i) => {
+    const d = unit(sub(pts[Math.min(i + 1, pts.length - 1)], pts[Math.max(i - 1, 0)]));
+    const u = unit(cross(d, Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0])), w = cross(d, u), q = Array.isArray(r) ? r[i] : r;
+    return [...Array(n).keys()].map(k => { const a = k * 2 * Math.PI / n, c = Math.cos(a) * q, s = Math.sin(a) * q; return [0, 1, 2].map(j => p[j] + u[j] * c + w[j] * s); });
+  }), col, mat);
+}
+function ball(m, c, r, col, mat = PLAIN, n = 12, rows = 8) {
+  const p = (i, k) => { const a = i * Math.PI / rows, b = k * 2 * Math.PI / n; return [Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)]; };
+  const at = q => [c[0] + q[0] * r[0], c[1] + q[1] * r[1], c[2] + q[2] * r[2]], no = q => unit([q[0] / r[0], q[1] / r[1], q[2] / r[2]]);
+  for (let i = 0; i < rows; i++) for (let k = 0; k < n; k++) {
+    const q = [p(i, k), p(i + 1, k), p(i + 1, k + 1), p(i, k + 1)];
+    m.quad(...q.map(at), col, mat, ...q.map(no));
+  }
+}
+function box(m, x0, x1, y0, y1, z0, z1, col, mat = PLAIN) {
+  const p = (i, j, k) => [i ? x1 : x0, j ? y1 : y0, k ? z1 : z0];
+  for (const [a, b, c, d] of [[[0,0,0],[0,1,0],[0,1,1],[0,0,1]], [[1,0,0],[1,1,0],[1,1,1],[1,0,1]], [[0,0,0],[1,0,0],[1,0,1],[0,0,1]],
+                              [[0,1,0],[1,1,0],[1,1,1],[0,1,1]], [[0,0,0],[1,0,0],[1,1,0],[0,1,0]], [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]]) m.quad(p(...a), p(...b), p(...c), p(...d), col, mat);
+}
+const curvePts = (pts, steps = 6) => {        // smooth line through the points
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) for (let s = 0; s < steps; s++) {
+    const t = s / steps, [a, b, c, d] = [-1, 0, 1, 2].map(k => pts[clamp(i + k, 0, pts.length - 1)]);
+    out.push([0, 1, 2].map(j => 0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t ** 3)));
+  }
+  return [...out, pts[pts.length - 1]];
+};
 const w = (p, z) => [p[0], z, -p[1]];
+const TILE = 250;
 
 function buildWorld() {
-  const m = mesh();
-  const cuts = [-24, -8, -6.7, -6.5, -2, 2, 6.5, 6.7, 8, 24];
+  const tiles = new Map();
+  const m = mesh(a => { const k = `${Math.floor(a[0] / TILE)},${Math.floor(a[2] / TILE)}`; if (!tiles.has(k)) tiles.set(k, []); return tiles.get(k); });
+  const cuts = [-24, -15, -7.7, -6.7, -6.5, -2, 2, 6.5, 6.7, 7.7, 15, 24];
+  const height = d => Math.abs(d) > 20 ? -0.4 : Math.abs(d) > 7 && Math.abs(d) < 8 ? 0.06 : 0;
+  const far = [-WALL - 1, WALL + 1].map(d => T.map((_, i) => trackDist(...side(i, d))));      // how close other track is, at each barrier
+  const openAt = (e, i) => far[e][i] >= 21 && far[e][mod(i + 1)] >= 21;
   for (let i = 0; i < N; i++) {
-    const j = mod(i + 1), stripe = Math.floor(i / 4) % 2, za = T[i][2], zb = T[j][2];
-    const grass = stripe ? [0.33, 0.52, 0.24] : [0.29, 0.47, 0.21];
-    const corner = [-2, -1, 0, 1, 2].some(k => Math.abs(CURVE[mod(i + k)]) > 0.006);
-    const kerb = corner ? (i % 2 ? [0.82, 0.12, 0.12] : [0.93, 0.93, 0.93]) : grass;
-    const shade = 0.27 + 0.012 * (Math.floor(i / 3) % 2), road = i === 0 ? [0.95, 0.95, 0.95] : [shade, shade, shade + 0.01];
-    const rubber = i === 0 ? road : road.map(c => c - 0.045), white = [0.92, 0.92, 0.92];
-    const colours = [grass, kerb, white, road, rubber, road, white, kerb, grass];
-    for (let k = 0; k < colours.length; k++) {
-      const drop = d => Math.abs(d) > 20 ? 0.4 : 0;
-      const l = cuts[k], r = cuts[k + 1];
-      m.quad(w(side(i, l), za - drop(l)), w(side(j, l), zb - drop(l)), w(side(j, r), zb - drop(r)), w(side(i, r), za - drop(r)), colours[k]);
-    }
-    for (const d of [-WALL - 1, WALL + 1]) {        // barriers, left out where another piece of track is close
-      const p = side(i, d), q = side(j, d);
-      if (trackDist(...p) < 21 || trackDist(...q) < 21) continue;
-      const col = Math.floor(i / 5) % 2 ? [0.75, 0.77, 0.8] : [0.2, 0.35, 0.65];
-      m.quad(w(p, za - 1), w(q, zb - 1), w(q, zb + 1), w(p, za + 1), col);
-    }
+    const j = mod(i + 1), za = T[i][2], zb = T[j][2], stripe = Math.floor(i / 5) % 2;
+    const grass = stripe ? [0.29, 0.37, 0.17] : [0.26, 0.335, 0.15], bend = Math.max(...[-2, -1, 0, 1, 2].map(k => Math.abs(CURVE[mod(i + k)])));
+    const corner = bend > 0.006, white = [0.88, 0.88, 0.88], road = i === 0 ? white : [0.29, 0.29, 0.3], rubber = i === 0 ? white : [0.245, 0.245, 0.255];
+    const kerb = corner ? (Math.floor(i / 1) % 2 ? [0.75, 0.07, 0.06] : white) : grass;
+    const out = CURVE[i] > 0 ? 0 : 1, trap = e => bend > 0.009 && e === out;       // gravel on the outside of tight corners
+    const verge = e => trap(e) ? [[0.72, 0.62, 0.45], GRAVEL] : [grass, GRASS], g = [grass, GRASS], k = [kerb, corner ? PLAIN : GRASS], r = i === 0 ? PLAIN : ASPHALT;
+    const strips = [verge(0), corner ? verge(0) : g, k, [white, PLAIN], [road, r], [rubber, r], [road, r], [white, PLAIN], k, corner ? verge(1) : g, verge(1)];
+    strips.forEach(([col, mat], s) => {
+      const l = cuts[s], q = cuts[s + 1];
+      m.quad(w(side(i, l), za + height(l)), w(side(j, l), zb + height(l)), w(side(j, q), zb + height(q)), w(side(i, q), za + height(q)), col, mat);
+    });
+    [-1, 1].forEach((s, e) => {
+      if (!openAt(e, i)) return;
+      const at = (d, h) => [w(side(i, s * d), za + h), w(side(j, s * d), zb + h)], strip = (d0, h0, d1, h1, col, mat) => { const [a, b] = at(d0, h0), [c, d] = at(d1, h1); m.quad(a, b, d, c, col, mat); };
+      strip(24, -0.4, 40, -2.4, grass, GRASS);
+      const wall = Math.floor(i / 6) % 4, col = [[0.8, 0.8, 0.82], [0.08, 0.2, 0.5], [0.8, 0.8, 0.82], [0.62, 0.08, 0.08]][wall];
+      strip(24, -0.6, 24, 0.95, col); strip(24.35, -0.6, 24.35, 0.95, col); strip(24, 0.95, 24.35, 0.95, [0.85, 0.85, 0.85]);
+      for (const h of [1.5, 2.1, 2.7, 3.3]) strip(24.3, h, 24.3, h + 0.025, [0.5, 0.52, 0.55]);           // fence wires
+      if (i % 2 === 0) { const p = w(side(i, s * 24.3), za); box(m, p[0] - 0.05, p[0] + 0.05, p[1], p[1] + 3.4, p[2] - 0.05, p[2] + 0.05, [0.45, 0.47, 0.5]); }
+      if (trap(e) && i % 1 === 0) for (const f of [0, 0.33, 0.66]) {                                     // tyre wall
+        const a = side(i, s * 23.5), b = side(j, s * 23.5), x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f;
+        tube(m, [[x, za - 0.4, -y], [x, za + 0.8, -y]], 0.6, f ? [0.07, 0.07, 0.075] : [0.7, 0.7, 0.7], RUBBER, 8);
+      }
+    });
   }
   // Brake markers 150, 100 and 50 m before each slow corner
   for (let i = 0; i < N; i++) {
     if (Math.abs(CURVE[i]) < 0.012 || [...Array(40).keys()].some(k => Math.abs(CURVE[mod(i - 1 - k)]) >= 0.012)) continue;
     [50, 100, 150].forEach((back, n) => {
       const k = mod(i - Math.round(back / (LEN / N))), out = CURVE[i] > 0 ? -1 : 1, z = T[k][2];
-      for (let b = 0; b <= n; b++) {
-        const y = z + 1 + b * 0.75;
-        m.quad(w(side(k, out * 9.5), y), w(side(k, out * 11.5), y), w(side(k, out * 11.5), y + 0.6), w(side(k, out * 9.5), y + 0.6), [1, 0.85, 0.1]);
+      const at = (d, h) => w(side(k, out * d), z + h);
+      m.quad(at(9.5, 0.5), at(11.7, 0.5), at(11.7, 3.1), at(9.5, 3.1), [0.92, 0.92, 0.92]);
+      for (let b = 0; b <= n; b++) for (const e of [-0.03, 0.03]) {
+        const p = [at(9.8, 0.8 + b * 0.75), at(11.4, 0.8 + b * 0.75), at(11.4, 1.3 + b * 0.75), at(9.8, 1.3 + b * 0.75)].map(q => [q[0] + TAN[k][0] * e, q[1], q[2] - TAN[k][1] * e]);
+        m.quad(...p, [0.8, 0.1, 0.05]);
       }
+      for (const d of [9.7, 11.5]) tube(m, [at(d, 0), at(d, 0.6)], 0.06, [0.4, 0.4, 0.4], PLAIN, 6);
     });
   }
+  // Something standing beside the track: turns car-style axes (x along, y up, z outwards) into the world
+  const beside = (i, d, col) => {
+    const o = side(i, d), t = TAN[i], s = Math.sign(d), z = T[i][2];
+    const put = p => [o[0] + t[0] * p[0] - t[1] * s * p[2], z + p[1], -(o[1] + t[1] * p[0] + t[0] * s * p[2])];
+    return { tri: (a, b, c, ...r) => m.tri(put(a), put(b), put(c), r[0], r[1]), quad: (a, b, c, d2, ...r) => m.quad(put(a), put(b), put(c), put(d2), r[0], r[1]) };
+  };
   // Gantry over the timing line
-  const z0 = T[0][2], dark = [0.13, 0.15, 0.2];
-  for (const d of [-9, 9]) m.quad(w(side(0, d - 0.3), z0), w(side(0, d + 0.3), z0), w(side(0, d + 0.3), z0 + 7), w(side(0, d - 0.3), z0 + 7), dark);
-  m.quad(w(side(0, -9.3), z0 + 5.6), w(side(0, 9.3), z0 + 5.6), w(side(0, 9.3), z0 + 7), w(side(0, -9.3), z0 + 7), dark);
+  const gate = beside(0, 0.001), dark = [0.12, 0.13, 0.16];
+  for (const s of [-1, 1]) box(gate, -0.4, 0.4, -0.5, 7.4, s * 10 - 0.4, s * 10 + 0.4, dark);
+  box(gate, -0.5, 0.5, 6, 7.6, -10.4, 10.4, dark); box(gate, -0.56, 0.56, 6.25, 7.35, -7, 7, [0.75, 0.08, 0.08]);
+  // Grandstands where there is room, near the start and at the corners
+  const stands = [];
+  const stand = (i, e) => {
+    const s = e ? 1 : -1, d = s * 31, long = 26;
+    if (stands.some(q => Math.hypot(q[0] - side(i, d)[0], q[1] - side(i, d)[1]) < 70)) return;
+    for (const along of [-long, 0, long]) for (const back of [28, 45, 58]) {
+      const p = side(i, s * back), q = [p[0] + TAN[i][0] * along, p[1] + TAN[i][1] * along]; if (trackDist(...q) < back - 5) return;
+    }
+    stands.push(side(i, d)); const b = beside(i, d);
+    for (let r = 0; r < 12; r++) {
+      box(b, -long, long, -3, 1.6 + r * 0.75, r * 1.1, r * 1.1 + 1.1, [0.55, 0.56, 0.58]);
+      b.quad([-long, 1.65 + r * 0.75, r * 1.1 + 0.5], [long, 1.65 + r * 0.75, r * 1.1 + 0.5], [long, 2.6 + r * 0.75, r * 1.1 + 0.65], [-long, 2.6 + r * 0.75, r * 1.1 + 0.65], [1, 1, 1], CROWD);
+    }
+    for (let x = -long; x <= long; x += 13) box(b, x - 0.15, x + 0.15, 0, 15, 13.6, 14, [0.8, 0.8, 0.82]);
+    b.quad([-long - 1, 14, 0], [long + 1, 14, 0], [long + 1, 15.2, 15], [-long - 1, 15.2, 15], [0.85, 0.86, 0.88]);
+    box(b, -long - 1, long + 1, 13.5, 14, -0.1, 0.1, [0.62, 0.08, 0.08]);
+  };
+  for (const back of [15, -15, 40, 65]) for (const e of [0, 1]) stand(mod(-back), e);
+  for (let i = 0; i < N; i += 6) if (Math.abs(CURVE[i]) > 0.012) for (const e of [0, 1]) stand(i, e);
 
   // Rolling ground: height follows the nearest pieces of track
-  const xs = T.map(p => p[0]), ys = T.map(p => p[1]), C = 25, M = 500;
+  const xs = T.map(p => p[0]), ys = T.map(p => p[1]), C = 25, M = 600;
   const x0 = Math.min(...xs) - M, y0 = Math.min(...ys) - M;
   const nx = Math.ceil((Math.max(...xs) + M - x0) / C), ny = Math.ceil((Math.max(...ys) + M - y0) / C), H = [];
   for (let a = 0; a <= nx; a++) for (let b = 0; b <= ny; b++) {
@@ -233,162 +325,286 @@ function buildWorld() {
       const d2 = (T[i][0] - x) ** 2 + (T[i][1] - y) ** 2, q = 1 / (d2 * d2 + 1);
       sum += q * T[i][2]; weight += q; near = Math.min(near, d2);
     }
-    H.push([sum / weight - 2 + Math.min(1.6, Math.max(0, Math.sqrt(near) - 60) / 40), Math.sqrt(near)]);
+    near = Math.sqrt(near); const away = Math.max(0, near - 90);
+    H.push([sum / weight - 2.2 + away * 0.03 * (1.2 + Math.sin(x / 170) + Math.cos(y / 140)), near]);
   }
-  const h = (a, b) => H[a * (ny + 1) + b];
+  const h = (a, b) => H[clamp(a, 0, nx) * (ny + 1) + clamp(b, 0, ny)];
+  const slope = (a, b) => unit([(h(a - 1, b)[0] - h(a + 1, b)[0]) / (2 * C), 1, (h(a, b + 1)[0] - h(a, b - 1)[0]) / (2 * C)]);
   for (let a = 0; a < nx; a++) for (let b = 0; b < ny; b++) {
-    const p = (i, j) => [x0 + (a + i) * C, h(a + i, b + j)[0], -(y0 + (b + j) * C)], k = 0.95 + rnd() * 0.08;
-    m.quad(p(0, 0), p(1, 0), p(1, 1), p(0, 1), [0.3 * k, 0.46 * k, 0.21 * k]);
-    if (h(a, b)[1] > 45 && rnd() < 0.3) {           // a tree
-      const c = p(0, 0), r = 3 + rnd() * 2, top = 9 + rnd() * 8, g = 0.8 + rnd() * 0.4;
-      if (trackDist(c[0], -c[2]) < 34) continue;
-      for (let e = 0; e < 5; e++) {
-        const u = e * 1.2566, n = u + 1.2566, lit = g * (0.8 + 0.25 * Math.cos(u));
-        m.tri([c[0] + r * Math.cos(u), c[1] + 0.5, c[2] + r * Math.sin(u)], [c[0] + r * Math.cos(n), c[1] + 0.5, c[2] + r * Math.sin(n)],
-              [c[0], c[1] + top, c[2]], [0.13 * lit, 0.3 * lit, 0.13 * lit]);
-      }
+    const p = (i, j) => [x0 + (a + i) * C, h(a + i, b + j)[0], -(y0 + (b + j) * C)];
+    m.quad(p(0, 0), p(1, 0), p(1, 1), p(0, 1), [0.25, 0.32, 0.145], GRASS, slope(a, b), slope(a + 1, b), slope(a + 1, b + 1), slope(a, b + 1));
+    if (h(a, b)[1] > 42 && rnd() < (h(a, b)[1] > 150 ? 0.4 : 0.28)) {
+      const fx = rnd() * 0.6, fz = rnd() * 0.6, c = p(0, 0), x = c[0] + fx * C, z = c[2] - fz * C;
+      const y = h(a, b)[0] * (1 - fx) * (1 - fz) + h(a + 1, b)[0] * fx * (1 - fz) + h(a, b + 1)[0] * (1 - fx) * fz + h(a + 1, b + 1)[0] * fx * fz;
+      if (trackDist(x, -z) < 38 || stands.some(q => Math.hypot(q[0] - x, q[1] + z) < 48)) continue;
+      tree(m, x, y, z);
     }
+  }
+  // Land beyond, and hills on the horizon
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = -(Math.min(...ys) + Math.max(...ys)) / 2, R = Math.hypot(nx, ny) * C / 2, seg = 96;
+  const ring = k => { const a = (k % seg) * 2 * Math.PI / seg; return [Math.cos(a), Math.sin(a), 0.5 + 0.22 * Math.sin(a * 3 + 1) + 0.16 * Math.sin(a * 7) + 0.12 * Math.sin(a * 17 + 2)]; };
+  for (let k = 0; k < seg; k++) {
+    const a = ring(k), b = ring(k + 1), at = (q, r, y) => [cx + q[0] * r, y, cz + q[1] * r];
+    m.quad(at(a, 300, -14), at(b, 300, -14), at(b, R + 500, -14), at(a, R + 500, -14), [0.25, 0.32, 0.145], GRASS);
+    for (const [r, s, t] of [[500, 0, 0.45], [1100, 0.45, 1]]) m.quad(at(a, R + r, -14 + a[2] * 330 * s), at(b, R + r, -14 + b[2] * 330 * s), at(b, R + r + 600, -14 + b[2] * 330 * t), at(a, R + r + 600, -14 + a[2] * 330 * t), [0.2, 0.31, 0.16], LEAF);
+  }
+  return [...tiles.values()];
+}
+function tree(m, x, y, z) {
+  const s = 0.8 + rnd() * 0.7, g = 0.8 + rnd() * 0.35, bark = [0.27, 0.2, 0.14];
+  if (rnd() < 0.55) {           // conifer
+    const col = [0.12 * g, 0.24 * g, 0.12 * g], n = 7;
+    tube(m, [[x, y - 1, z], [x, y + 3 * s, z]], 0.25 * s, bark, PLAIN, 5);
+    [[1.6, 7, 3.1], [4.6, 10, 2.4], [7.6, 13.5, 1.6]].forEach(([low, top, r], q) => {
+      const p = k => { const a = (k + q / 2) * 2 * Math.PI / n; return [Math.cos(a), Math.sin(a)]; };
+      for (let k = 0; k < n; k++) { const a = p(k), b = p(k + 1), no = u => [u[0] * 0.85, 0.5, u[1] * 0.85];
+        m.tri([x + a[0] * r * s, y + low * s, z + a[1] * r * s], [x + b[0] * r * s, y + low * s, z + b[1] * r * s], [x, y + top * s, z], col, LEAF, no(a), no(b), [0, 1, 0]); }
+    });
+  } else {                      // broad-leaved
+    const col = [0.2 * g, 0.33 * g, 0.11 * g];
+    tube(m, [[x, y - 1, z], [x, y + 4.5 * s, z]], 0.32 * s, bark, PLAIN, 5);
+    ball(m, [x, y + 6.5 * s, z], [3.4 * s, 3.3 * s, 3.4 * s], col, LEAF, 7, 5);
+    ball(m, [x + 1.8 * s, y + 5.2 * s, z + 1.2 * s], [2.3 * s, 2 * s, 2.3 * s], col, LEAF, 6, 4);
+  }
+}
+
+const CARBON = [0.085, 0.085, 0.095];
+function buildWheel(width) {
+  const m = mesh(), R = 0.36, n = 40, prof = [[-0.5, 0.2], [-0.5, 0.31], [-0.42, 0.35], [-0.3, R], [0.3, R], [0.42, 0.35], [0.5, 0.31], [0.5, 0.2]];
+  skin(m, prof.map(([z, r]) => [...Array(n).keys()].map(k => [r * Math.cos(k * 2 * Math.PI / n), r * Math.sin(k * 2 * Math.PI / n), z * width])), [0.075, 0.075, 0.08], RUBBER, false);
+  for (const s of [-1, 1]) for (let k = 0; k < n; k++) {
+    const p = (q, r, z) => [r * Math.cos(q * 2 * Math.PI / n), r * Math.sin(q * 2 * Math.PI / n), s * z * width];
+    if (k % 20 < 15) m.quad(p(k, 0.265, 0.512), p(k + 1, 0.265, 0.512), p(k + 1, 0.29, 0.512), p(k, 0.29, 0.512), [0.9, 0.7, 0.05]);
+    m.quad(p(k, 0.2, 0.5), p(k + 1, 0.2, 0.5), p(k + 1, 0.05, 0.36), p(k, 0.05, 0.36), k % 5 < 2 ? [0.32, 0.32, 0.34] : [0.1, 0.1, 0.11], PAINT);
+    m.tri(p(k, 0.05, 0.36), p(k + 1, 0.05, 0.36), [0, 0, s * 0.42 * width], [0.6, 0.1, 0.1], PAINT);
   }
   return m.v;
 }
-
-// Car parts. x forward, y up, z right, metres; the origin is on the ground between the axles.
-function box(m, x0, x1, y0, y1, z0, z1, c, x1y = y1, x1z0 = z0, x1z1 = z1) {
-  const s = k => c.map(q => q * k);
-  const A = [x0, y0, z0], B = [x0, y0, z1], E = [x0, y1, z1], F = [x0, y1, z0];
-  const a = [x1, y0, x1z0], b = [x1, y0, x1z1], e = [x1, x1y, x1z1], f = [x1, x1y, x1z0];
-  m.quad(F, E, e, f, c); m.quad(A, a, f, F, s(0.75)); m.quad(B, b, e, E, s(0.75)); m.quad(A, B, E, F, s(0.55)); m.quad(a, b, e, f, s(0.6));
+function halo(m) {
+  tube(m, curvePts([[-0.85, 0.86, 0.36], [-0.6, 1.08, 0.38], [-0.2, 1.2, 0.36], [0.2, 1.235, 0.27], [0.45, 1.235, 0.12], [0.5, 1.235, 0], [0.45, 1.235, -0.12], [0.2, 1.235, -0.27], [-0.2, 1.2, -0.36], [-0.6, 1.08, -0.38], [-0.85, 0.86, -0.36]]), 0.03, CARBON, PAINT, 12);
+  tube(m, curvePts([[0.5, 1.225, 0], [0.62, 1.0, 0], [0.86, 0.7, 0]]), [...Array(13).keys()].map(k => 0.012 + k * 0.001), CARBON, PAINT, 12);
 }
-function wheel(m, width) {
-  const n = 18, R = 0.36;
-  for (let k = 0; k < n; k++) {
-    const p = a => [R * Math.cos(a), R * Math.sin(a)], a = p(k * 2 * Math.PI / n), b = p((k + 1) * 2 * Math.PI / n);
-    const c = k % 6 ? [0.09, 0.09, 0.1] : [0.17, 0.17, 0.18];
-    m.quad([a[0], a[1], -width / 2], [b[0], b[1], -width / 2], [b[0], b[1], width / 2], [a[0], a[1], width / 2], c);
-    for (const z of [-width / 2, width / 2]) {
-      m.tri([0, 0, z], [a[0], a[1], z], [b[0], b[1], z], [0.12, 0.12, 0.13]);
-      const q = 0.72, r = 0.82, zz = z * 1.01;
-      m.quad([a[0] * q, a[1] * q, zz], [b[0] * q, b[1] * q, zz], [b[0] * r, b[1] * r, zz], [a[0] * r, a[1] * r, zz], [0.95, 0.8, 0.1]);
-    }
+function buildCar(col, whole) {
+  const m = mesh(), trim = [0.85, 0.85, 0.85];
+  loft(m, [[0.56, 0.52, 0.33, 0.2], [0.9, 0.52, 0.29, 0.19], [1.4, 0.49, 0.22, 0.155], [2.0, 0.42, 0.15, 0.11], [2.6, 0.33, 0.105, 0.07], [2.82, 0.29, 0.06, 0.04]], col, PAINT, 3.2, 28);
+  loft(m, [[0.9, 0.7105, 0.05, 0.004], [1.4, 0.647, 0.045, 0.004], [2.0, 0.532, 0.035, 0.004], [2.6, 0.402, 0.025, 0.004]], trim, PAINT, 4, 10);
+  for (const s of [-1, 1]) {
+    // front wing, suspension, cockpit sides, side pods, mirrors
+    loft(m, [[2.35, 0.2, 0.42, 0.012, s * 0.5], [2.6, 0.15, 0.44, 0.016, s * 0.5], [2.85, 0.12, 0.44, 0.01, s * 0.5]], col, PAINT, 6, 12);
+    loft(m, [[2.25, 0.27, 0.4, 0.01, s * 0.52], [2.42, 0.22, 0.4, 0.012, s * 0.52]], trim, PAINT, 6, 12);
+    loft(m, [[2.2, 0.22, 0.012, 0.13, s * 0.96], [2.88, 0.18, 0.012, 0.09, s * 0.96]], col, PAINT, 6, 10);
+    for (const [x, y, z] of [[1.2, 0.58, 0.25], [2.0, 0.5, 0.15], [1.25, 0.36, 0.25], [2.0, 0.34, 0.13], [1.5, 0.56, 0.2]]) tube(m, [[x, y, s * z], [1.7, y > 0.45 ? 0.47 : 0.27, s * 0.68]], 0.014, CARBON, PAINT, 8);
+    loft(m, [[-1.0, 0.62, 0.09, 0.2, s * 0.36], [-0.4, 0.6, 0.085, 0.21, s * 0.375], [0.2, 0.575, 0.08, 0.2, s * 0.35], [0.6, 0.55, 0.07, 0.17, s * 0.27]], col, PAINT, 3, 20);
+    tube(m, curvePts([[-1.0, 0.83, s * 0.33], [-0.4, 0.825, s * 0.335], [0.2, 0.785, s * 0.31], [0.52, 0.73, s * 0.2], [0.6, 0.725, 0]]), 0.028, CARBON, PLAIN, 10);
+    loft(m, [[-2.0, 0.36, 0.12, 0.14, s * 0.35], [-1.2, 0.42, 0.24, 0.24, s * 0.56], [-0.3, 0.45, 0.27, 0.25, s * 0.62], [0.1, 0.47, 0.26, 0.21, s * 0.62]], col, PAINT, 4, 24);
+    loft(m, [[0.1, 0.49, 0.22, 0.15, s * 0.62], [0.115, 0.49, 0.21, 0.14, s * 0.62]], [0.015, 0.015, 0.018], PLAIN, 4, 16);
+    tube(m, [[0.45, 0.68, s * 0.3], [0.5, 0.8, s * 0.6]], 0.01, CARBON, PAINT, 8);
+    loft(m, [[0.47, 0.82, 0.11, 0.045, s * 0.66], [0.56, 0.82, 0.1, 0.04, s * 0.66], [0.62, 0.82, 0.05, 0.02, s * 0.66]], col, PAINT, 4, 16);
+    loft(m, [[0.462, 0.82, 0.098, 0.035, s * 0.66], [0.468, 0.82, 0.098, 0.035, s * 0.66]], [0.45, 0.55, 0.65], PAINT, 4, 16);
   }
-}
-function buildCar(colour, whole) {
-  const m = mesh(), dark = [0.1, 0.1, 0.12];
-  box(m, 0.55, 2.75, 0.25, 0.62, -0.3, 0.3, colour, 0.36, -0.11, 0.11);                       // nose
-  box(m, 2.45, 2.85, 0.1, 0.16, -0.95, 0.95, colour); box(m, 2.4, 2.9, 0.1, 0.32, -0.98, -0.94, dark); box(m, 2.4, 2.9, 0.1, 0.32, 0.94, 0.98, dark);
-  for (const z of [-1, 1]) box(m, 1.65, 1.75, 0.38, 0.42, Math.min(z * 0.2, z * 0.75), Math.max(z * 0.2, z * 0.75), dark);   // suspension
+  box(m, -2.3, 0.9, 0.06, 0.1, -0.78, 0.78, CARBON);
+  halo(m);
   if (whole) {
-    box(m, -1.9, 0.55, 0.12, 0.6, -0.6, 0.6, colour); box(m, -1.9, -0.3, 0.6, 0.62, -0.2, 0.2, colour, 0.98);
-    box(m, -2.5, -2.15, 0.8, 0.88, -0.5, 0.5, colour); box(m, -2.5, -2.1, 0.4, 0.9, -0.54, -0.5, dark); box(m, -2.5, -2.1, 0.4, 0.9, 0.5, 0.54, dark);
+    loft(m, [[-2.3, 0.4, 0.1, 0.12], [-1.8, 0.52, 0.16, 0.24], [-1.2, 0.68, 0.24, 0.42], [-0.95, 0.72, 0.26, 0.46]], col, PAINT, 2.6, 24);
+    loft(m, [[-0.95, 0.4, 0.3, 0.2], [0.58, 0.4, 0.3, 0.2]], CARBON);
+    ball(m, [-0.35, 0.86, 0], [0.16, 0.16, 0.14], [0.9, 0.85, 0.2], PAINT, 18, 12); ball(m, [-0.25, 0.87, 0], [0.09, 0.05, 0.12], [0.02, 0.02, 0.03], PAINT, 14, 8);
+    loft(m, [[-2.75, 0.9, 0.5, 0.02], [-2.6, 0.87, 0.5, 0.03], [-2.4, 0.82, 0.5, 0.015]], col, PAINT, 6, 14); loft(m, [[-2.75, 0.96, 0.5, 0.05], [-2.7, 0.94, 0.5, 0.05]], trim, PAINT, 6, 14);
+    for (const s of [-1, 1]) loft(m, [[-2.8, 0.66, 0.012, 0.32, s * 0.51], [-2.35, 0.64, 0.012, 0.24, s * 0.51]], CARBON, PAINT, 6, 10);
+    box(m, -2.62, -2.58, 0.4, 0.88, -0.03, 0.03, CARBON); box(m, -2.79, -2.77, 0.35, 0.45, -0.05, 0.05, [1, 0.02, 0.02]);
+    for (const s of [-1, 1]) for (const y of [0.32, 0.48]) tube(m, [[-1.75, y, 0.1 * s], [-1.8, y, 0.66 * s]], 0.016, CARBON, PAINT, 8);
+  } else {
+    box(m, -0.95, 0.6, 0.26, 0.3, -0.36, 0.36, [0.03, 0.03, 0.035]); box(m, 0.54, 0.57, 0.3, 0.7, -0.3, 0.3, [0.03, 0.03, 0.035]);
+    loft(m, [[-0.75, 0.52, 0.24, 0.2], [-0.45, 0.5, 0.22, 0.17], [-0.2, 0.42, 0.2, 0.1], [0.3, 0.42, 0.18, 0.08]], [0.55, 0.05, 0.06], PLAIN, 2.4, 20);   // your overalls
+    tube(m, [[0.55, 0.7, 0], [0.4, 0.765, 0]], 0.03, CARBON);
+  }
+  return m.v;
+}
+// Steering wheel with your gloves on it. x points away from you, y up, z right; centre at the hub.
+function buildHelm() {
+  const m = mesh(), glove = [0.6, 0.05, 0.06], pad = [0.12, 0.12, 0.13];
+  loft(m, [[-0.012, 0, 0.118, 0.07], [-0.008, 0, 0.125, 0.077], [0.012, 0, 0.125, 0.077], [0.02, 0, 0.115, 0.068]], CARBON, PAINT, 5, 32);
+  m.quad([-0.0135, -0.043, -0.072], [-0.0135, -0.043, 0.072], [-0.0135, 0.062, 0.072], [-0.0135, 0.062, -0.072], [1, 1, 1], SCREEN);
+  [[[0.85, 0.65, 0.02], 0.045], [[0.05, 0.3, 0.75], 0.015], [[0.05, 0.55, 0.15], -0.015], [[0.85, 0.85, 0.85], -0.045]].forEach(([col, y], k) => {
+    for (const s of [-1, 1]) tube(m, [[-0.01, y, s * 0.095], [-0.02, y, s * 0.095]], 0.0085, s > 0 ? col : [[0.8, 0.05, 0.05], [0.85, 0.85, 0.85], [0.85, 0.4, 0.02], [0.05, 0.3, 0.75]][k], PAINT, 14);
+  });
+  for (const k of [-1, 0, 1]) { tube(m, [[-0.01, -0.06, k * 0.036], [-0.022, -0.06, k * 0.036]], 0.0105, [0.2, 0.2, 0.22], PAINT, 14); }
+  for (const s of [-1, 1]) {
+    tube(m, curvePts([[0, 0.066, s * 0.11], [-0.002, 0.075, s * 0.135], [-0.002, 0.03, s * 0.148], [-0.002, -0.03, s * 0.148], [-0.002, -0.075, s * 0.135], [0, -0.066, s * 0.11]]), 0.0155, [0.06, 0.06, 0.065], RUBBER, 12);
+    box(m, 0.03, 0.034, -0.03, 0.03, s * 0.085 - 0.03, s * 0.085 + 0.03, [0.35, 0.35, 0.37], PAINT);
+    // hand: back of the hand, four fingers wrapped round the grip, thumb on the front
+    ball(m, [-0.012, 0.002, s * 0.178], [0.026, 0.045, 0.028], glove, PLAIN, 16, 10);
+    for (let f = 0; f < 4; f++) {
+      const y = 0.034 - f * 0.0215;
+      tube(m, curvePts([[-0.012, y, s * 0.186], [0.014, y, s * 0.18], [0.027, y - 0.001, s * 0.158], [0.022, y - 0.002, s * 0.134], [0.006, y - 0.003, s * 0.126]], 4), 0.0112, glove, PLAIN, 10);
+      ball(m, [0.012, y, s * 0.182], [0.0125, 0.0115, 0.0125], pad, PLAIN, 10, 6);
+    }
+    tube(m, curvePts([[-0.02, 0.012, s * 0.178], [-0.032, 0.033, s * 0.16], [-0.027, 0.05, s * 0.138], [-0.022, 0.054, s * 0.122]], 4), [...Array(13).keys()].map(k => 0.0135 - k * 0.0003), glove, PLAIN, 10);
+    ball(m, [-0.022, 0.054, s * 0.122], [0.0098, 0.0098, 0.0098], glove, PLAIN, 10, 6);
+    tube(m, [[-0.02, -0.02, s * 0.186], [-0.05, -0.05, s * 0.196]], [0.03, 0.031], pad, PLAIN, 14);
   }
   return m.v;
 }
 
-const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
-const prog = gl.createProgram();
-gl.attachShader(prog, compile(gl.VERTEX_SHADER, `attribute vec3 p; attribute vec3 c; uniform mat4 view, model; varying vec3 col; varying float far;
-  void main() { gl_Position = view * model * vec4(p, 1.0); col = c; far = gl_Position.w; }`));
-gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `precision mediump float; varying vec3 col; varying float far; uniform vec3 sky;
-  void main() { gl_FragColor = vec4(mix(sky, col, exp(-far / 1300.0)), 1.0); }`));
-gl.linkProgram(prog); gl.useProgram(prog);
-if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-const U = Object.fromEntries(["view", "model", "sky"].map(n => [n, gl.getUniformLocation(prog, n)]));
-gl.enableVertexAttribArray(gl.getAttribLocation(prog, "p")); gl.enableVertexAttribArray(gl.getAttribLocation(prog, "c"));
-const upload = v => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW); return { b, n: v.length / 6 }; };
+// ---------- shaders ----------
+const HEAD = `#version 300 es
+precision highp float; precision highp sampler2DShadow;
+uniform vec3 sun;
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { return noise(p) * 0.53 + noise(p * 2.1 + 7.0) * 0.27 + noise(p * 4.3 + 3.0) * 0.13 + noise(p * 8.7) * 0.07; }
+vec3 sky(vec3 d) { float h = max(d.y, 0.0);
+  vec3 c = mix(vec3(0.56, 0.69, 0.82), vec3(0.10, 0.27, 0.62), pow(h, 0.55)); float s = max(dot(d, sun), 0.0);
+  return c + vec3(1.0, 0.8, 0.55) * (0.18 * pow(s, 8.0) + 0.3 * pow(s, 90.0)); }
+vec3 film(vec3 c) { c *= 0.8; c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14); return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)); }
+`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, HEAD + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  ["p", "n", "c", "mat"].forEach((a, i) => gl.bindAttribLocation(p, i, a)); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const names = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; names[n] = gl.getUniformLocation(p, n); }
+  return { p, u: names };
+}
+const SCENE = program(`in vec3 p; in vec3 n; in vec3 c; in float mat; uniform mat4 view, model, lightA, lightB;
+  out vec3 at, no, col, local; out vec4 sa, sb; flat out int kind;
+  void main() { vec4 q = model * vec4(p, 1.0); at = q.xyz; no = mat3(model) * n; col = c; local = p; kind = int(mat + 0.5);
+    sa = lightA * vec4(at + normalize(no) * 0.004, 1.0); sb = lightB * q; gl_Position = view * q; }`,
+`in vec3 at, no, col, local; in vec4 sa, sb; flat in int kind; out vec4 o;
+  uniform vec3 eye; uniform bool own; uniform sampler2DShadow mapA, mapB; uniform sampler2D dash;
+  float lit(sampler2DShadow m, vec4 s, float bias) { vec3 q = s.xyz * 0.5 + 0.5; if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
+    float t = 1.0 / float(textureSize(m, 0).x), v = 0.0; for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) v += texture(m, vec3(q.xy + vec2(i, j) * t, q.z - bias));
+    vec2 e = smoothstep(0.42, 0.5, abs(q.xy - 0.5)); return mix(v / 9.0, 1.0, max(e.x, e.y)); }
+  void main() {
+    if (kind == 6) { o = texture(dash, vec2((local.z + 0.072) / 0.144, (0.062 - local.y) / 0.105)); return; }
+    vec3 ray = at - eye; float far = length(ray); ray /= far;
+    vec3 n = normalize(no); if (dot(n, ray) > 0.0) n = -n;
+    vec3 base = pow(col, vec3(2.2)); float near = exp(-far / 35.0), mid = exp(-far / 160.0), gloss = 0.0, shine = 30.0;
+    if (kind == 1) { float g = noise(at.xz * 38.0), patches = fbm(at.xz * 0.09);
+      base *= 0.72 + 0.5 * patches + (g - 0.5) * 0.3 * near; base *= 1.0 - 0.25 * smoothstep(0.62, 0.7, noise(at.xz * vec2(0.6, 0.55))) * mid; gloss = 0.05; shine = 12.0; }
+    else if (kind == 2) { float g = fbm(at.xz * 9.0), big = fbm(at.xz * 0.05);
+      base *= 0.65 + 0.7 * big + (g - 0.5) * 1.1 * near + (noise(at.xz * 1.3) - 0.5) * 0.4 * mid; base = mix(base, base * vec3(1.45, 1.12, 0.7), smoothstep(0.45, 0.75, fbm(at.xz * 0.021 + 9.0))); }
+    else if (kind == 8) base *= 0.75 + 0.5 * noise(at.xz * 14.0) * near + 0.3 * noise(at.xz * 1.1);
+    else if (kind == 4) base *= 0.55 + 0.9 * noise(at.xz * 2.3 + at.y * 1.9) * mid + 0.45 * (1.0 - mid);
+    else if (kind == 5) { vec2 id = floor(at.xz * 1.7) + floor(at.y * 1.33) * 17.0; float r = hash(id), q = hash(id + 41.0);
+      base = r < 0.25 ? vec3(0.55, 0.03, 0.03) : r < 0.4 ? vec3(0.75, 0.6, 0.05) : r < 0.55 ? vec3(0.03, 0.09, 0.35) : r < 0.75 ? vec3(0.6) : vec3(0.08); base *= 0.5 + 0.7 * q; if (q < 0.12) base = vec3(0.12); }
+    else if (kind == 3) { gloss = 0.55; shine = 120.0; }
+    else if (kind == 7) { gloss = 0.07; shine = 8.0; base *= 0.85 + 0.3 * noise(local.xy * 60.0 + local.z * 40.0); }
+    float s = own ? lit(mapA, sa, 0.0015) : lit(mapB, sb, 0.0012);
+    float d = dot(n, sun); d = kind == 4 ? max(d * 0.6 + 0.4, 0.0) * 0.8 : max(d, 0.0);
+    vec3 c = base * (vec3(2.5, 2.25, 1.9) * d * s + mix(vec3(0.2, 0.2, 0.17), vec3(0.42, 0.52, 0.68), n.y * 0.5 + 0.5));
+    if (gloss > 0.0) { vec3 r = reflect(ray, n); float f = gloss * (0.12 + 0.88 * pow(1.0 - max(dot(-ray, n), 0.0), 4.0));
+      vec3 seen = r.y > 0.0 ? sky(r) : vec3(0.12, 0.13, 0.1); c = mix(c, seen, f * (kind == 3 ? 0.8 : 0.35)); c += vec3(2.0, 1.8, 1.5) * gloss * pow(max(dot(r, sun), 0.0), shine) * s; }
+    c = mix(sky(normalize(vec3(ray.x, 0.02, ray.z))), c, exp(-far / 2600.0));
+    o = vec4(film(c), 1.0); }`);
+const DEPTH = program(`in vec3 p; uniform mat4 light, model; void main() { gl_Position = light * model * vec4(p, 1.0); }`, `void main() {}`);
+const HEAVEN = program(`out vec2 q; void main() { q = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(q, 1.0, 1.0); }`,
+`in vec2 q; out vec4 o; uniform vec3 right, up, ahead; uniform vec2 span;
+  void main() { vec3 d = normalize(ahead + right * q.x * span.x + up * q.y * span.y), c = sky(d);
+    if (d.y > 0.0) { vec2 g = d.xz / (d.y + 0.12) * 1.3; float a = fbm(g), k = smoothstep(0.5, 0.78, a) * smoothstep(0.0, 0.14, d.y); float shade = fbm(g + sun.xz * 0.25);
+      c = mix(c, mix(vec3(1.05, 1.03, 1.0), vec3(0.55, 0.61, 0.7), smoothstep(0.4, 0.8, shade)), k * 0.85); }
+    c += vec3(4.0, 3.5, 2.6) * smoothstep(0.9994, 0.9998, dot(d, sun)); o = vec4(film(c), 1.0); }`);
+
+function upload(v) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  [3, 3, 3, 1].forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 40, [0, 12, 24, 36][i]); });
+  const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < v.length; i += 10) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[i + k]); hi[k] = Math.max(hi[k], v[i + k]); }
+  return { vao, n: v.length / 10, mid: lo.map((a, k) => (a + hi[k]) / 2), r: Math.hypot(...sub(hi, lo)) / 2 };
+}
 const hex = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
-const tyre = width => { const m = mesh(); wheel(m, width); return upload(m.v); };
-const MESH = { world: upload(buildWorld()), me: upload(buildCar([0.75, 0.08, 0.1], false)), rival: upload(buildCar(hex(D.rivalColour), true)), front: tyre(0.32), rear: tyre(0.4) };
+const MY = [0.72, 0.04, 0.06];
+const arm = (() => { const m = mesh(); tube(m, [[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], [0.75, 0.95, 1.15], [0.55, 0.05, 0.06], PLAIN, 16); return upload(m.v); })();
+const MESH = { world: buildWorld().map(upload), me: upload(buildCar(MY, false)), rival: upload(buildCar(hex(D.rivalColour), true)), helm: upload(buildHelm()), arm, front: upload(buildWheel(0.32)), rear: upload(buildWheel(0.4)) };
+
+const SUN = unit([0.5, 0.62, 0.42]);
+const shadowMap = size => {
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+  for (const [k, v] of [["TEXTURE_COMPARE_MODE", "COMPARE_REF_TO_TEXTURE"], ["TEXTURE_MIN_FILTER", "LINEAR"], ["TEXTURE_MAG_FILTER", "LINEAR"], ["TEXTURE_WRAP_S", "CLAMP_TO_EDGE"], ["TEXTURE_WRAP_T", "CLAMP_TO_EDGE"]]) gl.texParameteri(gl.TEXTURE_2D, gl[k], gl[v]);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0); gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  return { tex, fb, size };
+};
+const NEAR_SHADOW = shadowMap(1024), FAR_SHADOW = shadowMap(2048);
+function lightFrom(c, reach, deep, size) {
+  const r = unit(cross([0, 1, 0], SUN)), u = cross(SUN, r), snap = v => Math.round(v / (2 * reach / size)) * (2 * reach / size), a = snap(dot(r, c)), b = snap(dot(u, c)), d = dot(SUN, c);
+  return [r[0] / reach, u[0] / reach, -SUN[0] / deep, 0, r[1] / reach, u[1] / reach, -SUN[1] / deep, 0, r[2] / reach, u[2] / reach, -SUN[2] / deep, 0, -a / reach, -b / reach, d / deep, 1];
+}
 
 const mul = (a, b) => { const o = new Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; };
+const chain = (...m) => m.reduce(mul), point = (m, p) => [0, 1, 2].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
 const move = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
 const yaw = a => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; };
 const pitch = a => { const c = Math.cos(a), s = Math.sin(a); return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; };   // nose up
-function lens(aspect) { const f = 1 / Math.tan(0.5), n = 0.15, r = 5000; return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (r + n) / (n - r), -1, 0, 0, 2 * r * n / (n - r), 0]; }
+const roll = a => { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; };    // top to the right
+const between = (a, b, r) => { const d = sub(b, a), y = unit(cross(d, [0, 0, 1])), z = unit(cross(d, y)); return [...d, 0, ...y.map(v => v * r), 0, ...z.map(v => v * r), 0, ...a, 1]; };
+const FOV = Math.tan(0.56), NEAR = 0.08, FAR = 7000;
+const lens = aspect => [1 / FOV / aspect, 0, 0, 0, 0, 1 / FOV, 0, 0, 0, 0, (FAR + NEAR) / (NEAR - FAR), -1, 0, 0, 2 * FAR * NEAR / (NEAR - FAR), 0];
 const IDENTITY = move(0, 0, 0);
-function draw3(part, model) {
-  gl.bindBuffer(gl.ARRAY_BUFFER, part.b);
-  gl.vertexAttribPointer(gl.getAttribLocation(prog, "p"), 3, gl.FLOAT, false, 24, 0);
-  gl.vertexAttribPointer(gl.getAttribLocation(prog, "c"), 3, gl.FLOAT, false, 24, 12);
-  gl.uniformMatrix4fv(U.model, false, model); gl.drawArrays(gl.TRIANGLES, 0, part.n);
-}
-function drawWheels(base, steer, spin, rear) {
-  for (const z of [-0.82, 0.82]) {
-    draw3(MESH.front, mul(mul(mul(base, move(1.7, 0.36, z)), yaw(steer)), pitch(-spin)));
-    if (rear) draw3(MESH.rear, mul(mul(base, move(-1.8, 0.36, z)), pitch(-spin)));
-  }
-}
 const slopeAt = i => { const a = T[mod(i - 2)], b = T[mod(i + 2)]; return Math.atan2(b[2] - a[2], 4 * LEN / N); };
+const wheels = (base, steer, spin, rear) => [-0.82, 0.82].flatMap(z => [[MESH.front, chain(base, move(1.7, 0.36, z), yaw(steer), pitch(-spin))], ...(rear ? [[MESH.rear, chain(base, move(-1.8, 0.36, z), pitch(-spin))]] : [])]);
+function paint(prog, list) { for (const [part, model] of list) { gl.bindVertexArray(part.vao); gl.uniformMatrix4fv(prog.u.model, false, model); gl.drawArrays(gl.TRIANGLES, 0, part.n); } }
 
-let spin = 0, tilt = 0, nod = 0, shake = 0;
+let spin = 0, tilt = 0, nod = 0, shake = 0, ghostSpin = 0;
 const head = { yaw: 0, pitch: 0, lean: 0 };      // where the driver looks: left, up (radians) and left (metres)
 function draw(dt) {
-  const W = innerWidth, H = innerHeight, dpr = Math.min(devicePixelRatio || 1, 2);
-  for (const c of [glc, $("cockpit")]) if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
-  gl.viewport(0, 0, glc.width, glc.height); gl.enable(gl.DEPTH_TEST);
-  gl.clearColor(...SKY, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
+  const W = innerWidth, H = innerHeight, dpr = Math.min(devicePixelRatio || 1, 1.5), cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+  if (glc.width !== cw || glc.height !== ch) { glc.width = cw; glc.height = ch; }
   const facing = Math.cos(car.head - Math.atan2(TAN[car.at.i][1], TAN[car.at.i][0]));
   tilt += (slopeAt(car.at.i) * facing - tilt) * Math.min(1, dt * 8);
   nod += ((car.gas * 0.004 - car.brake * 0.012) - nod) * Math.min(1, dt * 6);
-  shake = Math.abs(car.at.lat) > ROAD ? Math.min(1, car.v / 30) * 0.03 * (Math.random() - 0.5) : car.v / 90 * 0.004 * (Math.random() - 0.5);
+  shake = Math.abs(car.at.lat) > ROAD ? Math.min(1, car.v / 30) * 0.02 * (Math.random() - 0.5) : car.v / 90 * 0.0025 * (Math.random() - 0.5);
   const wantHead = cam.head || { yaw: car.steer * 0.1, pitch: 0, lean: car.steer * 0.04 };   // without a webcam, look into the corner
   for (const k in head) head[k] += (wantHead[k] - head[k]) * Math.min(1, dt * 10);
-  spin = (spin + (running ? car.v * dt : 0) / 0.36) % (2 * Math.PI);
-  const body = mul(mul(move(car.x, car.at.z, -car.y), yaw(car.head)), pitch(tilt));
+  spin = (spin + (running ? car.v * dt : 0) / 0.36) % (2 * Math.PI); ghostSpin = (ghostSpin + (running ? 200 * dt : 0)) % (2 * Math.PI);
 
-  // Camera at the driver's eyes. The view is the inverse of: body, eye position, nod, then turn to look along +x.
-  const pa = -(tilt + nod - 0.03), ey = 1.0 + shake;
-  let view = mul(yaw(-car.head), move(-car.x, -car.at.z, car.y));
-  view = mul(pitch(pa), view);
-  view = mul(move(0.15, -ey, head.lean), view);
-  view = mul(pitch(-head.pitch), mul(yaw(-head.yaw), view));
-  view = mul(yaw(Math.PI / 2), view);                    // +x becomes -z, which is where WebGL looks
-  gl.uniformMatrix4fv(U.view, false, mul(lens(W / H), view)); gl.uniform3fv(U.sky, SKY);
-  draw3(MESH.world, IDENTITY);
-  const r = lapStart === null ? null : rivalAt(clock - lapStart);
-  if (r && Math.hypot(r.x - car.x, r.y - car.y) > 4.5) {        // no crash with the rival: it vanishes when you overlap
-    const base = mul(mul(move(r.x, r.z, -r.y), yaw(r.head)), pitch(slopeAt(locate(r.x, r.y, Math.floor(progress >= 0 ? mod(RT.findIndex(q => q > clock - lapStart) - 1) : 0)).i)));
-    draw3(MESH.rival, base); drawWheels(base, 0, clock * 200, true);
+  // Everything that moves: your car, wheel, arms, and the rival. No crash with the rival: it vanishes when you overlap.
+  const body = chain(move(car.x, car.at.z, -car.y), yaw(car.head), pitch(tilt));
+  const helm = chain(move(0.34, 0.775, 0), pitch(-0.32), roll(-car.steer * 1.05));
+  const arms = [-1, 1].map(s => [MESH.arm, mul(body, between(point(helm, [-0.045, -0.045, s * 0.194]), [-0.33, 0.6, s * 0.27], 0.042))]);
+  const mine = [[MESH.me, body], [MESH.helm, mul(body, helm)], ...arms, ...wheels(body, car.steer * 0.3, spin, false)];
+  const r = lapStart === null ? null : rivalAt(clock - lapStart), other = [];
+  if (r && Math.hypot(r.x - car.x, r.y - car.y) > 5) { const base = chain(move(r.x, r.z, -r.y), yaw(r.head), pitch(slopeAt(r.i))); other.push([MESH.rival, base], ...wheels(base, 0, ghostSpin, true)); }
+
+  // The view undoes, in order: the body, the eye position, the head turn, then turns +x to where WebGL looks.
+  const view = chain(yaw(Math.PI / 2), pitch(0.075 - head.pitch - nod), yaw(-head.yaw), move(0.2, -1.0 - shake, head.lean), pitch(-tilt), yaw(-car.head), move(-car.x, -car.at.z, car.y));
+  const eye = point(body, [-0.2, 1.0, -head.lean]), right = [view[0], view[4], view[8]], up = [view[1], view[5], view[9]], ahead = [-view[2], -view[6], -view[10]];
+  const wide = Math.hypot(FOV, FOV * W / H), seen = MESH.world.filter(t => { const d = sub(t.mid, eye), f = dot(d, ahead), o = Math.sqrt(Math.max(0, dot(d, d) - f * f)); return f > -t.r && o - Math.max(f, 0) * wide < t.r * Math.hypot(1, wide); });
+
+  const focus = [car.x + Math.cos(car.head) * 65, car.at.z, -car.y - Math.sin(car.head) * 65];
+  const lightA = lightFrom(point(body, [0.7, 0.5, 0]), 2.4, 6, NEAR_SHADOW.size), lightB = lightFrom(focus, 90, 220, FAR_SHADOW.size);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.useProgram(DEPTH.p); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 3);
+  for (const [map, light, list] of [[NEAR_SHADOW, lightA, mine], [FAR_SHADOW, lightB, [...MESH.world.filter(t => Math.hypot(t.mid[0] - focus[0], t.mid[2] - focus[2]) < t.r + 130).map(t => [t, IDENTITY]), ...mine, ...other]]]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, map.fb); gl.viewport(0, 0, map.size, map.size); gl.clear(gl.DEPTH_BUFFER_BIT); gl.uniformMatrix4fv(DEPTH.u.light, false, light); paint(DEPTH, list);
   }
-  draw3(MESH.me, body); drawWheels(body, car.steer * 0.3, spin, false);
-  drawCockpit(W, H, dpr); drawMap(r); panel();
+  gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cw, ch); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  gl.useProgram(SCENE.p); const u = SCENE.u;
+  gl.uniformMatrix4fv(u.view, false, mul(lens(W / H), view)); gl.uniformMatrix4fv(u.lightA, false, lightA); gl.uniformMatrix4fv(u.lightB, false, lightB);
+  gl.uniform3fv(u.sun, SUN); gl.uniform3fv(u.eye, eye); gl.uniform1i(u.mapA, 0); gl.uniform1i(u.mapB, 1); gl.uniform1i(u.dash, 2);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, NEAR_SHADOW.tex); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, FAR_SHADOW.tex); gl.activeTexture(gl.TEXTURE2); drawDash();
+  gl.uniform1i(u.own, 1); paint(SCENE, mine); gl.uniform1i(u.own, 0); paint(SCENE, other); paint(SCENE, seen.map(t => [t, IDENTITY]));
+  gl.useProgram(HEAVEN.p); gl.depthFunc(gl.LEQUAL); gl.uniform3fv(HEAVEN.u.sun, SUN); gl.uniform3fv(HEAVEN.u.right, right); gl.uniform3fv(HEAVEN.u.up, up); gl.uniform3fv(HEAVEN.u.ahead, ahead); gl.uniform2f(HEAVEN.u.span, FOV * W / H, FOV);
+  gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  drawMap(r); panel();
 }
 
-// ---------- cockpit, drawn flat over the 3D view ----------
+// ---------- the screen on the steering wheel ----------
 const GEARS = [0, 26, 37, 48, 59, 70, 80, 89, 200];      // m/s where each gear ends
 function engine() { let g = 1; while (car.v > GEARS[g]) g++; const lo = g === 1 ? 0 : GEARS[g - 1] * 0.68; return { gear: g, revs: clamp((car.v - lo) / (Math.min(GEARS[g], 98) - lo), 0.12, 1) }; }
-const cc = $("cockpit").getContext("2d");
-function drawCockpit(W, H, dpr) {
-  const c = cc, u = Math.min(H / 800, W / 1000), { gear, revs } = engine();
-  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
-  const focal = H / 2 / Math.tan(0.5), sx = focal * Math.tan(head.yaw) + 180 * u * head.lean, sy = focal * Math.tan(head.pitch);
-  c.save(); c.translate(W / 2 + sx, H + sy); c.scale(u, u);
-  const half = (W / 2 + Math.abs(sx)) / u;
-  // halo: a hoop above and a thin pillar in the middle
-  c.strokeStyle = "#15171b"; c.lineCap = "round";
-  c.lineWidth = 34; c.beginPath(); c.moveTo(-half - 40, -560); c.quadraticCurveTo(-half * 0.6, -742, 0, -746); c.quadraticCurveTo(half * 0.6, -742, half + 40, -560); c.stroke();
-  c.fillStyle = "#15171b99"; c.beginPath(); c.moveTo(-15, -740); c.lineTo(15, -740); c.lineTo(8, -330); c.lineTo(-8, -330); c.fill();
-  // cockpit sides
-  c.fillStyle = "#1b1d22"; c.beginPath(); c.moveTo(-half, 300); c.lineTo(-half, -190); c.quadraticCurveTo(-330, -235, -230, -150); c.lineTo(-200, 300); c.fill();
-  c.beginPath(); c.moveTo(half, 300); c.lineTo(half, -190); c.quadraticCurveTo(330, -235, 230, -150); c.lineTo(200, 300); c.fill();
-  // steering wheel
-  c.translate(0, -120); c.rotate(-car.steer * 1.5);
-  c.fillStyle = "#23262d"; c.strokeStyle = "#0c0d10"; c.lineWidth = 6;
-  c.beginPath(); c.roundRect(-150, -85, 300, 175, 34); c.fill(); c.stroke();
-  c.fillStyle = "#101114"; for (const s of [-1, 1]) { c.beginPath(); c.roundRect(s * 168 - 24, -78, 48, 165, 22); c.fill(); }
-  c.fillStyle = "#05070a"; c.beginPath(); c.roundRect(-82, -50, 164, 100, 8); c.fill();
-  for (let k = 0; k < 12; k++) {
-    c.fillStyle = revs * 12 > k + 0.5 ? (k < 5 ? "#2fdc5a" : k < 9 ? "#ff3b30" : "#4aa3ff") : "#33373f";
-    c.beginPath(); c.arc(-88 + k * 16, -66, 5.5, 0, 7); c.fill();
-  }
-  c.fillStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "middle";
-  c.font = "700 56px system-ui"; c.fillText(car.v < 0.5 && !car.gas ? "N" : gear, 0, -8);
-  c.font = "600 24px system-ui"; c.fillText(Math.round(car.v * 3.6), 0, 34);
-  c.fillStyle = "#2fdc5a"; c.fillRect(66, 44 - 88 * car.gas, 9, 88 * car.gas);
-  c.fillStyle = "#ff3b30"; c.fillRect(-75, 44 - 88 * car.brake, 9, 88 * car.brake);
-  [["#e8c21a", -112, -30], ["#3a7bd5", -112, 10], ["#d33", 112, -30], ["#3bb55a", 112, 10]].forEach(([k, x, y]) => { c.fillStyle = k; c.beginPath(); c.arc(x, y, 11, 0, 7); c.fill(); });
-  c.fillStyle = "#c33"; for (const s of [-1, 1]) { c.beginPath(); c.roundRect(s * 168 - 20, -40, 40, 70, 18); c.fill(); }   // gloves
-  c.restore();
+const dash = document.createElement("canvas"), dc = dash.getContext("2d"), dashTex = gl.createTexture(); dash.width = 576; dash.height = 420;
+function drawDash() {
+  const c = dc, { gear, revs } = engine();
+  c.fillStyle = "#04060a"; c.fillRect(0, 0, 576, 420);
+  for (let k = 0; k < 12; k++) { c.fillStyle = revs * 12 > k + 0.5 ? (k < 5 ? "#2fff5a" : k < 9 ? "#ff3424" : "#4a9dff") : "#1b1f27"; c.beginPath(); c.arc(46 + k * 44, 34, 16, 0, 7); c.fill(); }
+  c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#fff"; c.font = "800 220px system-ui"; c.fillText(car.v < 0.5 && !car.gas ? "N" : gear, 288, 185);
+  c.font = "700 74px system-ui"; c.fillText(Math.round(car.v * 3.6), 288, 335); c.font = "500 26px system-ui"; c.fillStyle = "#9aa6b8"; c.fillText("km/h", 288, 390);
+  c.font = "700 40px system-ui"; c.fillStyle = gap === null ? "#9aa6b8" : gap > 0 ? "#ff8a7d" : "#6df08c"; c.fillText(gap === null ? "-" : (gap >= 0 ? "+" : "-") + Math.abs(gap).toFixed(2), 110, 200);
+  c.fillStyle = "#1b1f27"; c.fillRect(30, 260, 26, 140); c.fillRect(520, 90, 26, 310); c.fillStyle = "#ff3b30"; c.fillRect(30, 400 - 140 * car.brake, 26, 140 * car.brake); c.fillStyle = "#2fdc5a"; c.fillRect(520, 400 - 310 * car.gas, 26, 310 * car.gas);
+  gl.bindTexture(gl.TEXTURE_2D, dashTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, dash); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 }
 
 const mapC = $("map"), mc = mapC.getContext("2d"); mapC.width = 400; mapC.height = 280;
