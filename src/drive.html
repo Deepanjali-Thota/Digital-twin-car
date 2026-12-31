@@ -37,6 +37,16 @@
   #help { position: fixed; inset: 0; display: grid; place-items: center; background: #14171c99; }
   #help > div { background: #14171c; border-radius: 10px; padding: 22px 30px; max-width: 500px;
                  max-height: 96vh; overflow-y: auto; box-sizing: border-box; }
+  #help.first > div { display: none; }
+  #help > #guide { display: none; max-width: 760px; }
+  #help.first > #guide { display: block; }
+  #ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px 34px; }
+  #guide h2 { margin: 10px 0 4px; font-size: 17px; }
+  #guide ol { margin: 0; padding-left: 20px; }
+  #guide dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 16px; margin: 8px 0 0; }
+  #guide dt { font-weight: 600; }
+  #guide dd { margin: 0; }
+  #go { display: flex; flex-wrap: wrap; gap: 8px; }
   .credit { font-size: 13px; color: #a5afbd; }
   a { color: #8fc0ff; }
   #start { background: #b3201c; border-color: #e0554f; font-weight: 600; padding: 8px 26px; }
@@ -59,10 +69,45 @@
 <div class="panel" id="mapBox"><canvas id="map"></canvas></div>
 <div class="panel" id="camBox"><div><video id="video" muted playsinline></video><canvas id="marks" width="320" height="240"></canvas></div><p id="camText"></p><div id="turn"><i id="turnBar"></i></div><p id="turnText"></p></div>
 <div id="note"></div>
-<div id="help"><div>
+<div id="help">
+<div id="guide" role="dialog" aria-labelledby="guideTitle">
+  <h1 id="guideTitle">How to drive</h1>
+  <p id="goal"></p>
+  <div id="ways">
+    <section>
+      <h2>With your hands</h2>
+      <ol>
+        <li>Choose <b>Drive with my webcam</b> and allow the camera.</li>
+        <li>Hold both fists up as if gripping a wheel. Keep them straight for a second so it learns your grip.</li>
+        <li>Check that the camera picture finds both hands, then press Start.</li>
+      </ol>
+      <dl>
+        <dt>Steer</dt><dd>Tilt your hands, like turning a wheel</dd>
+        <dt>Accelerate</dt><dd>Open your right hand</dd>
+        <dt>Brake</dt><dd>Open your left hand</dd>
+        <dt>Roll</dt><dd>Keep both hands closed</dd>
+        <dt>Look</dt><dd>Turn your head</dd>
+        <dt>Reset</dt><dd>Hold your hands and head straight, press <kbd>C</kbd></dd>
+      </dl>
+    </section>
+    <section>
+      <h2>With the keyboard</h2>
+      <dl>
+        <dt>Steer</dt><dd><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dd>
+        <dt>Accelerate</dt><dd><kbd>&uarr;</kbd></dd>
+        <dt>Brake</dt><dd><kbd>&darr;</kbd></dd>
+        <dt>Pause</dt><dd><kbd>P</kbd></dd>
+      </dl>
+      <h2>Tyres</h2>
+      <p>Press <kbd>1</kbd> for soft, <kbd>2</kbd> for medium or <kbd>3</kbd> for hard. Soft is the fastest but wears out soonest.</p>
+    </section>
+  </div>
+  <p id="go"><button id="goCam">Drive with my webcam</button> <button id="goKeys">Drive with the keyboard</button> <button id="goMenu">All settings</button></p>
+</div>
+<div>
   <h1 id="title"></h1>
   <p id="intro">Building the track...</p>
-  <p><button id="camButton">Drive with my webcam</button></p>
+  <p><button id="camButton">Drive with my webcam</button> <button id="guideButton">How to drive</button></p>
   <p id="camHelp">Steer with your hands as if holding a wheel, open your right hand to accelerate and your left to brake, and turn your head to look around. The video stays on this computer.</p>
   <p><button id="start">Start</button> or press accelerate</p>
   <table>
@@ -867,9 +912,16 @@ function sound() {
 const held = new Set();
 const KEYS = { ArrowUp: "gas", KeyW: "gas", ArrowDown: "brake", KeyS: "brake", ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right" };
 let running = false;
-function run(on) { running = on; document.body.className = on ? "" : "menu"; $("help").style.display = on ? "none" : ""; if (!on && audio) sound(); }
+// The guide opens by itself the first time someone plays. Some browsers block storage; then it opens every time.
+function guide(open) {
+  $("help").className = open ? "first" : "";
+  if (!open) try { localStorage.setItem("drive-guide", "seen"); } catch {}
+}
+function run(on) { running = on; if (on) guide(false); document.body.className = on ? "" : "menu"; $("help").style.display = on ? "none" : ""; if (!on && audio) sound(); }
 addEventListener("keydown", e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === "Enter" && e.target.closest?.("button, a")) return;      // that presses the button instead
+  if (e.code === "Escape") return guide(false);
   const k = KEYS[e.code];
   if (k) { held.add(e.code); e.preventDefault(); if (k === "gas" && !running) run(true); }
   else if (e.repeat) return;
@@ -1034,6 +1086,10 @@ function readFace(m) {      // m is the 4x4 pose of the face, column by column
                lean: clamp(now.lean - z.lean, -0.2, 0.2) };
 }
 $("start").onclick = e => { e.target.blur(); run(true); };
+$("goCam").onclick = () => { guide(false); $("start").focus(); startCam(); };
+$("goKeys").onclick = e => { e.target.blur(); run(true); };
+$("goMenu").onclick = () => { guide(false); $("start").focus(); };
+$("guideButton").onclick = () => { guide(true); $("goCam").focus(); };
 $("camButton").onclick = e => { e.target.blur(); startCam(); };
 
 const DT = 1 / 120;
@@ -1058,6 +1114,9 @@ document.title = `Drive ${D.title}`;
 $("title").textContent = `Drive ${D.title}`;
 $("intro").textContent = `Race against ${D.rival}'s fastest lap, ${fmt(D.rivalLap)}. The rival sets off when you first cross the white line.`;
 if (D.rivalTyreAge !== null) $("intro").textContent += ` ${D.rival} set that lap on ${D.rivalTyre.toLowerCase()} tyres that were ${D.rivalTyreAge} laps old.`;
+$("goal").textContent = `Beat ${D.rivalName}'s fastest lap of the race, ${fmt(D.rivalLap)}. New here? Try your first lap with the keyboard.`;
+let seen = null; try { seen = localStorage.getItem("drive-guide"); } catch {}
+if (!seen) guide(true);
 choose("Medium");
 $("gapName").textContent = `Gap to ${D.rival}`; $("rivalName").textContent = `${D.rival}'s lap`; $("rival").textContent = fmt(D.rivalLap);
 restart();

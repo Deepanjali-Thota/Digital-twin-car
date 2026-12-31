@@ -113,6 +113,7 @@ def main():
     data = {
         "title": f"{race.session.get('circuit_short_name')} {race.session.get('year')}",
         "rival": d.get("name_acronym") or str(driver),
+        "rivalName": d.get("last_name") or d.get("name_acronym") or f"car {driver}",
         "rivalColour": d.get("team_colour") or "888888",
         "rivalLap": float(lap["lap_duration"]),
         "rivalTyre": (compound or "-").capitalize(),
