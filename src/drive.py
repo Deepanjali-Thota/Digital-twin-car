@@ -110,12 +110,14 @@ def main():
     track, middle = built
     d = race.drivers[driver]
     compound, age = race._tyre(driver, int(lap["lap_number"]))
+    sectors = [float(lap[f"duration_sector_{k}"]) for k in (1, 2, 3)]      # NaN when not published
     data = {
         "title": f"{race.session.get('circuit_short_name')} {race.session.get('year')}",
         "rival": d.get("name_acronym") or str(driver),
         "rivalName": d.get("last_name") or d.get("name_acronym") or f"car {driver}",
         "rivalColour": d.get("team_colour") or "888888",
         "rivalLap": float(lap["lap_duration"]),
+        "sectors": sectors if all(t > 0 for t in sectors) else None,
         "rivalTyre": (compound or "-").capitalize(),
         "rivalTyreAge": age,
         "track": track.round(2).tolist(),

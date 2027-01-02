@@ -32,7 +32,7 @@
   #camBox video, #camBox canvas { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); }
   #camText { margin: 4px 4px 0; font-size: 14px; }
   button { font: inherit; color: inherit; background: #2a303a; border: 1px solid #465061; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
-  #note { position: fixed; top: 20%; width: 100%; text-align: center; font-size: 26px; font-weight: 600;
+  #note { white-space: pre-line; position: fixed; top: 20%; width: 100%; text-align: center; font-size: 26px; font-weight: 600;
           text-shadow: 0 1px 6px #000; pointer-events: none; }
   #help { position: fixed; inset: 0; display: grid; place-items: center; background: #14171c99; }
   #help > div { background: #14171c; border-radius: 10px; padding: 22px 30px; max-width: 500px;
@@ -122,6 +122,7 @@
     <tr><td><kbd>P</kbd></td><td>Pause</td></tr>
     <tr><td><kbd>C</kbd></td><td>Webcam: hold your hands and head straight, then press</td></tr>
   </table>
+  <p>The track has three sectors. At the end of each one you see your time, and how far it is from the rival's.</p>
   <p>Every lap counts. A * means you left the track or changed tyres during that lap.</p>
   <p id="picks">Tyres: </p>
   <p id="feel">Steering: </p>
@@ -201,10 +202,10 @@ function useTyres(lateral, push, slow, ds, dt) {      // lateral: + is a left tu
   }
   tyre.wear = Math.min(1, tyre.wear + TYRES[tyre.kind].wear * ds / LEN * (0.55 + 0.035 * side + 2 * car.slide));
 }
-let clock, lapStart, progress, clean, laps = 0, lastLap = null, best = null, gap = null;
+let clock, lapStart, progress, clean, laps = 0, sector = 0, sectorStart = 0, lastLap = null, best = null, gap = null;
 const BEST = `drive-best-${D.title}`;      // your best lap stays in this browser between visits
 try { const old = JSON.parse(localStorage.getItem(BEST)); if (old && old.time > 0) best = { time: +old.time, clean: !!old.clean }; } catch {}
-function restart() { place(-150); fit(tyre.kind); clock = 0; lapStart = null; progress = -150; clean = true; laps = 0; gap = null; }
+function restart() { place(-150); fit(tyre.kind); clock = 0; lapStart = null; progress = -150; clean = true; laps = 0; sector = 0; gap = null; }
 
 // Steering help: the turn that keeps the car where it is across the road. You add the rest.
 const feel = { help: true, quick: 1 };
@@ -269,15 +270,18 @@ function step(input, dt) {
   progress += ds; clock += dt;
   if (lapStart !== null && Math.abs(at.lat) > ROAD + 1.5 && !inPits(at)) clean = false;
   if (lapStart === null && progress >= 0) {
-    lapStart = clock - dt * progress / (progress - was); clean = true;
+    lapStart = sectorStart = clock - dt * progress / (progress - was); clean = true;
+  } else if (lapStart !== null && progress >= SECTOR_ENDS[sector]) {
+    const passed = clock - dt * (progress - SECTOR_ENDS[sector]) / (progress - was);
+    say(sectorText(passed), 4); sector++; sectorStart = passed;
   } else if (lapStart !== null && progress >= LEN) {
     const crossed = clock - dt * (progress - LEN) / (progress - was);
     laps++; lastLap = { time: crossed - lapStart, clean };      // every lap counts; a clean one always beats a * one
     if (best === null || (clean !== best.clean ? clean : lastLap.time < best.time)) {
       best = lastLap; try { localStorage.setItem(BEST, JSON.stringify(best)); } catch {}
     }
-    say(`Lap ${laps} done: ${fmt(lastLap.time)}${clean ? "" : " *"}`, 5);
-    lapStart = crossed; progress -= LEN; clean = true;
+    say(`Lap ${laps} done: ${fmt(lastLap.time)}${clean ? "" : " *"}${D.sectors ? `\n${sectorText(crossed)}` : ""}`, 5);
+    sector = 0; lapStart = sectorStart = crossed; progress -= LEN; clean = true;
   }
   gap = lapStart === null || progress < 0 ? null : clock - lapStart - rivalTime(progress);
 }
@@ -285,6 +289,12 @@ const side_ = (at, d) => { const p = side(at.i, d), q = side(mod(at.i + 1), d); 
 
 // ---------- the rival: the real fastest lap ----------
 const RT = T.map(p => p[3]).concat(D.rivalLap);
+// Where sectors 1 and 2 end: where the rival was after its real sector times
+const SECTOR_ENDS = !D.sectors ? [] : [D.sectors[0], D.sectors[0] + D.sectors[1]].map(t => { const i = RT.findIndex(v => v >= t) - 1; return (i + (t - RT[i]) / (RT[i + 1] - RT[i])) * LEN / N; });
+function sectorText(now) {
+  const mine = now - sectorStart, more = mine - D.sectors[sector];
+  return `Sector ${sector + 1}: ${mine.toFixed(1)} (${more < 0 ? "-" : "+"}${Math.abs(more).toFixed(1)})`;
+}
 function rivalTime(s) { const k = clamp(s / LEN * N, 0, N - 1e-6), i = Math.floor(k); return RT[i] + (RT[i + 1] - RT[i]) * (k - i); }
 function rivalAt(time) {
   if (time < 0 || time >= D.rivalLap) return null;
