@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+data/*
+!data/9987/
 data/*/track_view_*.html
 data/*/drive.html
 data/*/car_data/

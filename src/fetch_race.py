@@ -2,6 +2,7 @@
 
   python src/fetch_race.py                               2025 race in Italy (Imola)
   python src/fetch_race.py --year 2024 --country Japan   another race
+  python src/fetch_race.py --circuit "Las Vegas"         a race by its track
 
 If a download stops partway, run the same command again: files already saved are skipped.
 """
@@ -12,6 +13,7 @@ import httpx
 p = argparse.ArgumentParser()
 p.add_argument("--year", type=int, default=2025)
 p.add_argument("--country", default="Italy")
+p.add_argument("--circuit", help='track name, such as "Las Vegas", for countries with several races')
 p.add_argument("--session", default="Race", help='session name, such as "Race" or "Sprint"')
 p.add_argument("--force", action="store_true", help="download everything again, even files already saved")
 args = p.parse_args()
@@ -47,9 +49,10 @@ def download(path, label, endpoint, **params):
         return
     save(path, get(endpoint, **params), label)
 
-sessions = get("sessions", year=args.year, country_name=args.country, session_name=args.session)
+sessions = get("sessions", year=args.year, session_name=args.session,
+               **({"circuit_short_name": args.circuit} if args.circuit else {"country_name": args.country}))
 if not sessions:
-    sys.exit("No session found. Check --year, --country and --session.")
+    sys.exit("No session found. Check --year, --country, --circuit and --session.")
 s = sessions[0]
 key = s["session_key"]
 print(f"{s['year']} {s['country_name']} {s['session_name']} at {s['circuit_short_name']} (session_key={key})")
