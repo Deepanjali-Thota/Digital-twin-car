@@ -59,4 +59,4 @@ Race data comes from [OpenF1](https://openf1.org), licensed [CC BY-NC-SA 4.0](ht
 
 ## License
 
-The code is under the [MIT License](LICENSE). The race data is not: everything in `data/`, and the track and race data built into the pages in `docs/`, comes from OpenF1 and stays under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so it can't be used commercially.
+The code is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you can use, change and share it for free, but you can't sell it or use it commercially. The race data has its own license: everything in `data/`, and the track and race data built into the pages in `docs/`, comes from OpenF1 and stays under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so it can't be used commercially.
