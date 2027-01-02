@@ -2,7 +2,7 @@
 
 **[Play it in your browser](https://deepanjali-thota.github.io/Digital-twin-car/)**: drive Imola or Las Vegas with the keyboard or your hands.
 
-> **Note:** This is just a fan game, made for fun. The race data is not used for profit, and the project is not affiliated with Formula 1. The data comes from [OpenF1](https://openf1.org).
+> **Note:** This is just a fan game, made for fun. The race data is not used for profit, and the project is not affiliated with Formula 1. Credit for the original race data goes to [Formula 1](https://www.formula1.com). It comes to this project through [OpenF1](https://openf1.org), licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 The goal is to build a model which acts as a digital twin to an automobile using python based tools like pandas and numpy. We are processing the sensor data received to the car annd build a model on how the car is supposed to act in different conditions.
 
