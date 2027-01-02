@@ -56,3 +56,7 @@ Race data comes from [OpenF1](https://openf1.org), licensed [CC BY-NC-SA 4.0](ht
 - `src/track_view.py` shows one car driving the track in the browser, using the page in `src/track_view.html`. Add `--driver NOR` to pick the driver.
 - `src/build_site.py` builds the website in `docs/` from the simulator and the replay.
 - `src/drive.py` makes the driving simulator, using the page in `src/drive.html`.
+
+## License
+
+The code is under the [MIT License](LICENSE). The race data is not: everything in `data/`, and the track and race data built into the pages in `docs/`, comes from OpenF1 and stays under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so it can't be used commercially.
