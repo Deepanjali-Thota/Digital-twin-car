@@ -47,6 +47,8 @@
   #guide dt { font-weight: 600; }
   #guide dd { margin: 0; }
   #go { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tracks b, .tracks a { display: inline-block; margin-left: 6px; padding: 5px 14px; border: 1px solid #465061; border-radius: 6px; background: #2a303a; color: inherit; font-weight: 400; text-decoration: none; }
+  .tracks b { background: #46536a; }
   .credit { font-size: 13px; color: #a5afbd; }
   a { color: #8fc0ff; }
   #start { background: #b3201c; border-color: #e0554f; font-weight: 600; padding: 8px 26px; }
@@ -73,6 +75,7 @@
 <div id="guide" role="dialog" aria-labelledby="guideTitle">
   <h1 id="guideTitle">How to drive</h1>
   <p id="goal"></p>
+  <!--TRACKS-->
   <div id="ways">
     <section>
       <h2>With your hands</h2>
@@ -108,6 +111,7 @@
 </div>
 <div>
   <h1 id="title"></h1>
+  <!--TRACKS-->
   <p id="intro">Building the track...</p>
   <p><button id="camButton">Drive with my webcam</button> <button id="guideButton">How to drive</button></p>
   <p id="camHelp">Steer with your hands as if holding a wheel, open your right hand to accelerate and your left to brake, and turn your head to look around. The video stays on this computer.</p>
@@ -140,7 +144,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmt = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`;
 
 // ---------- track geometry: x, y in metres on the map, z is height ----------
-const ROAD = 6.5, WALL = 23;               // half width of the road; how far out the car can go
+const CITY = !!D.city;      // a street track at night: walls close to the road, and buildings instead of hills
+const ROAD = 6.5, WALL = CITY ? 12 : 23;               // half width of the road; how far out the car can go
 const S = [0], TAN = [], CURVE = [];
 for (let i = 0; i < N; i++) {
   const a = T[i], b = T[mod(i + 1)], p = T[mod(i - 1)];
@@ -170,8 +175,11 @@ function locate(x, y, i) {
 }
 
 // The real pit lane: how far left of the track it runs at each point, and the wall between the two.
-const PIT = new Map(D.pit), PITWALL = new Map(D.pit.map(([i, d]) => [i, Math.sign(d) * (Math.abs(d) + ROAD - 2) / 2]));
+const PIT = new Map(D.pit), PITSIDE = D.pit.length ? Math.sign(D.pit[0][1]) : 0;
+// Where a street track's pit lane is still far from the road there is no wall, so that is the way in.
+const PITWALL = new Map(D.pit.filter(([, d]) => !CITY || Math.abs(d) < 19).map(([i, d]) => [i, Math.sign(d) * (Math.abs(d) + ROAD - 2) / 2]));
 const wrongWay = () => car.v > 3 && Math.cos(car.head - Math.atan2(TAN[car.at.i][1], TAN[car.at.i][0])) < -0.3;      // laps only count forwards
+const limitAt = (i, s) => PIT.has(i) && s === PITSIDE ? Math.max(23, Math.abs(PIT.get(i)) + 3) : WALL;      // how far out the barrier is
 const inPits = at => PIT.has(at.i) && Math.abs(at.lat - PIT.get(at.i)) < 4.5;
 
 // ---------- the car ----------
@@ -275,8 +283,9 @@ function stayInside(dt) {
   let at = locate(car.x, car.y, car.at.i);
   const wall = PITWALL.get(at.i), mySide = Math.sign(car.at.lat - PITWALL.get(car.at.i)) || 1;
   const crossed = PITWALL.has(car.at.i) && wall !== undefined && (at.lat - wall) * mySide < 1.1;      // half a car's width
-  if (Math.abs(at.lat) > WALL || crossed) {            // slide along the barrier or the pit wall
-    const limit = crossed ? wall + 1.1 * mySide : Math.sign(at.lat) * WALL, out = Math.sign(at.lat - limit);
+  const edge = limitAt(at.i, Math.sign(at.lat));
+  if (Math.abs(at.lat) > edge || crossed) {            // slide along the barrier or the pit wall
+    const limit = crossed ? wall + 1.1 * mySide : Math.sign(at.lat) * edge, out = Math.sign(at.lat - limit);
     const [x, y] = side_(at, limit), dir = Math.atan2(TAN[at.i][1], TAN[at.i][0]);
     const angle = Math.atan2(Math.sin(car.head - dir), Math.cos(car.head - dir));
     car.x = x; car.y = y;
@@ -329,7 +338,7 @@ function rivalAt(time) {
 // ---------- 3D: raw WebGL 2. World axes: x, height, -y. Cars: x forward, y up, z right, metres ----------
 const glc = $("gl"), gl = glc.getContext("webgl2", { antialias: true });
 if (!gl) { $("intro").textContent = "This browser cannot show 3D graphics (WebGL 2). Try Chrome or Edge."; throw new Error("no WebGL 2"); }
-const PLAIN = 0, ASPHALT = 1, GRASS = 2, PAINT = 3, LEAF = 4, CROWD = 5, SCREEN = 6, RUBBER = 7, GRAVEL = 8, STRIPE = 9, CARBON_ = 10, PAINTED = 11, BOARD = 12, CLOTH = 13, MIRROR = 14;
+const PLAIN = 0, ASPHALT = 1, GRASS = 2, PAINT = 3, LEAF = 4, CROWD = 5, SCREEN = 6, RUBBER = 7, GRAVEL = 8, STRIPE = 9, CARBON_ = 10, PAINTED = 11, BOARD = 12, CLOTH = 13, MIRROR = 14, WINDOWS = 15, GLOW = 16, DISPLAY = 17;
 const rnd = (seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647)(7);
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -339,6 +348,7 @@ const unit = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l,
 function mesh(pick) {
   const v = [];
   const tri = (a, b, c, col, mat = PLAIN, na, nb, nc) => {
+    if (CITY && (mat === GRASS || mat === GRAVEL)) { mat = PAINTED; col = [0.2, 0.2, 0.21]; }      // no grass in the city
     if (!na) na = nb = nc = unit(cross(sub(b, a), sub(c, a)));
     (pick ? pick(a) : v).push(a[0], a[1], a[2], na[0], na[1], na[2], col[0], col[1], col[2], mat, b[0], b[1], b[2], nb[0], nb[1], nb[2], col[0], col[1], col[2], mat,
       c[0], c[1], c[2], nc[0], nc[1], nc[2], col[0], col[1], col[2], mat);
@@ -400,8 +410,8 @@ const TILE = 250;
 function buildWorld() {
   const tiles = new Map();
   const m = mesh(a => { const k = `${Math.floor(a[0] / TILE)},${Math.floor(a[2] / TILE)}`; if (!tiles.has(k)) tiles.set(k, []); return tiles.get(k); });
-  const cuts = [-24, -15, -7.7, -6.7, -6.5, -2, 2, 6.5, 6.7, 7.7, 15, 24];
-  const height = d => Math.abs(d) > 20 ? -0.4 : Math.abs(d) > 7 && Math.abs(d) < 8 ? 0.06 : 0;
+  const cutsAt = i => { const [l, q] = [-1, 1].map(s => limitAt(i, s) + 1); return [-l, l > 20 ? -15 : -10, -7.7, -6.7, -6.5, -2, 2, 6.5, 6.7, 7.7, q > 20 ? 15 : 10, q]; };
+  const height = d => Math.abs(d) > (CITY ? 30 : 20) ? -0.4 : Math.abs(d) > 7 && Math.abs(d) < 8 ? 0.06 : 0;
   const far = [-WALL - 1, WALL + 1].map(d => T.map((_, i) => trackDist(...side(i, d))));      // how close other track is, at each barrier
   // Tarmac carries its place on the road instead of a colour: metres across, metres along, and how tight the corner is.
   const tarmac = (i, j, l, q, lift, lane = 0) => {
@@ -409,15 +419,16 @@ function buildWorld() {
     const [a, b, c, d] = [at(i, l, S[i]), at(j, l, S[i + 1]), at(j, q, S[i + 1]), at(i, q, S[i])];
     for (const t of [[a, b, c], [a, c, d]]) m.tri3(...t);
   };
-  const pitSide = D.pit.length ? Math.sign(D.pit[0][1]) : 0, openAt = (e, i) => far[e][i] >= 21 && far[e][mod(i + 1)] >= 21;
+  const pitSide = PITSIDE, openAt = (e, i) => far[e][i] >= WALL - 2 && far[e][mod(i + 1)] >= WALL - 2;
   for (let i = 0; i < N; i++) {
     const j = mod(i + 1), za = T[i][2], zb = T[j][2], stripe = Math.floor(i / 5) % 2;
     const grass = stripe ? [0.29, 0.37, 0.17] : [0.26, 0.335, 0.15], bend = Math.max(...[-2, -1, 0, 1, 2].map(k => Math.abs(CURVE[mod(i + k)])));
     const corner = bend > 0.006, white = [0.86, 0.86, 0.85];
     const kerb = corner ? (Math.floor(i / 1) % 2 ? [0.75, 0.07, 0.06] : white) : grass;
-    const out = CURVE[i] > 0 ? 0 : 1, trap = e => bend > 0.009 && e === out;       // gravel on the outside of tight corners
+    const out = CURVE[i] > 0 ? 0 : 1, trap = e => !CITY && bend > 0.009 && e === out;       // gravel on the outside of tight corners
     const verge = e => trap(e) ? [[0.72, 0.62, 0.45], GRAVEL] : [grass, GRASS], g = [grass, GRASS], k = [kerb, corner ? PAINTED : GRASS];
     const strips = [verge(0), corner ? verge(0) : g, k, [white, PAINTED], null, null, null, [white, PAINTED], k, corner ? verge(1) : g, verge(1)];
+    const cuts = cutsAt(i);
     strips.forEach((strip, s) => {
       const l = cuts[s], q = cuts[s + 1];
       if (!strip) return tarmac(i, j, l, q, 0);
@@ -427,15 +438,16 @@ function buildWorld() {
     [-1, 1].forEach((s, e) => {
       if (!openAt(e, i) || (PIT.has(i) && s === pitSide)) return;
       const at = (d, h) => [w(side(i, s * d), za + h), w(side(j, s * d), zb + h)], strip = (d0, h0, d1, h1, col, mat) => { const [a, b] = at(d0, h0), [c, d] = at(d1, h1); m.quad(a, b, d, c, col, mat); };
-      strip(24, -0.4, 40, -2.4, grass, GRASS);
+      const B = WALL + 1;
+      strip(B, CITY ? 0 : -0.4, B + 16, -2.4, grass, GRASS);
       const wall = Math.floor(i / 6) % 4, col = [[0.8, 0.8, 0.82], [0.08, 0.2, 0.5], [0.8, 0.8, 0.82], [0.62, 0.08, 0.08]][wall];
-      strip(24, -0.6, 24, 0.95, col, PAINTED); strip(24.35, -0.6, 24.35, 0.95, col, PAINTED); strip(24, 0.95, 24.35, 0.95, [0.85, 0.85, 0.85], PAINTED);
+      strip(B, -0.6, B, 0.95, col, PAINTED); strip(B + 0.35, -0.6, B + 0.35, 0.95, col, PAINTED); strip(B, 0.95, B + 0.35, 0.95, [0.85, 0.85, 0.85], PAINTED);
       if (!trap(e) && Math.floor(i / 6) % 3 === 1 && i % 6 < 4 && i + 1 < N) {      // signs on the barrier, readable from the track
-        const [lo, hi] = [at(23.96, 0.02), at(23.96, 0.93)], k = i % 6, [n, f] = s > 0 ? [0, 1] : [1, 0], u = s > 0 ? k / 4 : (3 - k) / 4;
+        const [lo, hi] = [at(B - 0.04, 0.02), at(B - 0.04, 0.93)], k = i % 6, [n, f] = s > 0 ? [0, 1] : [1, 0], u = s > 0 ? k / 4 : (3 - k) / 4;
         m.board(lo[n], lo[f], hi[f], hi[n], u, u + 0.25, Math.floor(i / 18) % 4);
       }
-      for (const h of [1.5, 2.1, 2.7, 3.3]) strip(24.3, h, 24.3, h + 0.025, [0.5, 0.52, 0.55]);           // fence wires
-      if (i % 2 === 0) { const p = w(side(i, s * 24.3), za); box(m, p[0] - 0.05, p[0] + 0.05, p[1], p[1] + 3.4, p[2] - 0.05, p[2] + 0.05, [0.45, 0.47, 0.5]); }
+      for (const h of [1.5, 2.1, 2.7, 3.3]) strip(B + 0.3, h, B + 0.3, h + 0.025, [0.5, 0.52, 0.55]);           // fence wires
+      if (i % 2 === 0) { const p = w(side(i, s * (B + 0.3)), za); box(m, p[0] - 0.05, p[0] + 0.05, p[1], p[1] + 3.4, p[2] - 0.05, p[2] + 0.05, [0.45, 0.47, 0.5]); }
       if (trap(e) && i % 1 === 0) for (const f of [0, 0.33, 0.66]) {                                     // tyre wall
         const a = side(i, s * 23.5), b = side(j, s * 23.5), x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f;
         tube(m, [[x, za - 0.4, -y], [x, za + 0.8, -y]], 0.6, f ? [0.07, 0.07, 0.075] : [0.7, 0.7, 0.7], RUBBER, 8);
@@ -450,10 +462,12 @@ function buildWorld() {
     const band = (q0, h0, q1, h1, col, mat) => { const [p, r2] = put(q0, h0), [c, d2] = put(q1, h1); m.quad(p, r2, d2, c, col, mat); };
     const lane = (q0, q1, lift) => { const v = (k, q) => [inLine(k, q, lift), [q, S[k[0]], 1]], c = [v(here, q0), v(next, q0), v(next, q1), v(here, q1)]; for (const t of [[c[0], c[1], c[2]], [c[0], c[2], c[3]]]) m.tri3(...t); };
     lane(-3.4, 7.4, 0.03); band(3.0, 0.045, 3.15, 0.045, [0.85, 0.85, 0.85], PAINTED);
+    if (wallAt[0] !== undefined && wallAt[1] !== undefined) {
     const wallPts = (h, k) => [w(side(i, wallAt[0] + pitSide * k), T[i][2] + h), w(side(j, wallAt[1] + pitSide * k), T[j][2] + h)];
     for (const k of [-0.15, 0.15]) { const [p, r2] = wallPts(0, k), [c, d2] = wallPts(1.1, k); m.quad(p, r2, d2, c, Math.floor(n / 3) % 2 ? [0.85, 0.85, 0.85] : [0.62, 0.08, 0.08], PAINTED); }
     { const [p, r2] = wallPts(1.1, -0.15), [c, d2] = wallPts(1.1, 0.15); m.quad(p, r2, d2, c, [0.8, 0.8, 0.8], PAINTED); }
     if (n % 2 === 0) { const [p] = wallPts(0, 0); box(m, p[0] - 0.04, p[0] + 0.04, p[1], p[1] + 2.8, p[2] - 0.04, p[2] + 0.04, [0.45, 0.47, 0.5]); }
+    }
     const far2 = side(i, a + pitSide * 22), room = n > 8 && n < D.pit.length - 9 && Math.abs(a) > 14 && Math.abs(b) > 14 && trackDist(...far2) > 24;
     if (room) {           // garages: door openings below, windows and a terrace above
       const door = n % 3 !== 0, grey = [0.78, 0.79, 0.8];
@@ -495,7 +509,7 @@ function buildWorld() {
   // Grandstands where there is room, near the start and at the corners
   const stands = [];
   const stand = (i, e) => {
-    const s = e ? 1 : -1, d = s * 31, long = 26;
+    const s = e ? 1 : -1, d = s * (WALL + 8), long = 26;
     if (stands.some(q => Math.hypot(q[0] - side(i, d)[0], q[1] - side(i, d)[1]) < 70)) return;
     if (s === pitSide && [-7, 0, 7].some(k => PIT.has(mod(i + k)))) return;
     for (const along of [-long, 0, long]) for (const back of [28, 45, 58]) {
@@ -512,6 +526,7 @@ function buildWorld() {
   };
   for (const back of [15, -15, 40, 65]) for (const e of [0, 1]) stand(mod(-back), e);
   for (let i = 0; i < N; i += 6) if (Math.abs(CURVE[i]) > 0.012) for (const e of [0, 1]) stand(i, e);
+  if (CITY) city(m, beside, stands);
 
   // Rolling ground: height follows the nearest pieces of track
   const xs = T.map(p => p[0]), ys = T.map(p => p[1]), C = 25, M = 600;
@@ -524,14 +539,14 @@ function buildWorld() {
       sum += q * T[i][2]; weight += q; near = Math.min(near, d2);
     }
     near = Math.sqrt(near); const away = Math.max(0, near - 90);
-    H.push([sum / weight - 2.2 + away * 0.03 * (1.2 + Math.sin(x / 170) + Math.cos(y / 140)), near]);
+    H.push([sum / weight - 2.2 + (CITY ? 0 : away * 0.03 * (1.2 + Math.sin(x / 170) + Math.cos(y / 140))), near]);
   }
   const h = (a, b) => H[clamp(a, 0, nx) * (ny + 1) + clamp(b, 0, ny)];
   const slope = (a, b) => unit([(h(a - 1, b)[0] - h(a + 1, b)[0]) / (2 * C), 1, (h(a, b + 1)[0] - h(a, b - 1)[0]) / (2 * C)]);
   for (let a = 0; a < nx; a++) for (let b = 0; b < ny; b++) {
     const p = (i, j) => [x0 + (a + i) * C, h(a + i, b + j)[0], -(y0 + (b + j) * C)];
     m.quad(p(0, 0), p(1, 0), p(1, 1), p(0, 1), [0.25, 0.32, 0.145], GRASS, slope(a, b), slope(a + 1, b), slope(a + 1, b + 1), slope(a, b + 1));
-    if (h(a, b)[1] > 42 && rnd() < (h(a, b)[1] > 150 ? 0.4 : 0.28)) {
+    if (!CITY && h(a, b)[1] > 42 && rnd() < (h(a, b)[1] > 150 ? 0.4 : 0.28)) {
       const fx = rnd() * 0.6, fz = rnd() * 0.6, c = p(0, 0), x = c[0] + fx * C, z = c[2] - fz * C;
       const y = h(a, b)[0] * (1 - fx) * (1 - fz) + h(a + 1, b)[0] * fx * (1 - fz) + h(a, b + 1)[0] * (1 - fx) * fz + h(a + 1, b + 1)[0] * fx * fz;
       if (trackDist(x, -z) < 40 || stands.some(q => Math.hypot(q[0] - x, q[1] + z) < 48)) continue;
@@ -544,9 +559,44 @@ function buildWorld() {
   for (let k = 0; k < seg; k++) {
     const a = ring(k), b = ring(k + 1), at = (q, r, y) => [cx + q[0] * r, y, cz + q[1] * r];
     m.quad(at(a, 300, -14), at(b, 300, -14), at(b, R + 500, -14), at(a, R + 500, -14), [0.25, 0.32, 0.145], GRASS);
-    for (const [r, s, t] of [[500, 0, 0.45], [1100, 0.45, 1]]) m.quad(at(a, R + r, -14 + a[2] * 330 * s), at(b, R + r, -14 + b[2] * 330 * s), at(b, R + r + 600, -14 + b[2] * 330 * t), at(a, R + r + 600, -14 + a[2] * 330 * t), [0.2, 0.31, 0.16], LEAF);
+    for (const [r, s, t] of [[500, 0, 0.45], [1100, 0.45, 1]]) m.quad(at(a, R + r, -14 + a[2] * 330 * s), at(b, R + r, -14 + b[2] * 330 * s), at(b, R + r + 600, -14 + b[2] * 330 * t), at(a, R + r + 600, -14 + a[2] * 330 * t), CITY ? [0.1, 0.085, 0.09] : [0.2, 0.31, 0.16], CITY ? PLAIN : LEAF);
   }
   return [...tiles.values()];
+}
+// Made-up hotels, neon signs, floodlights and palm trees along the streets
+function city(m, beside, stands) {
+  const neon = [[1, 0.12, 0.45], [0.1, 0.75, 1], [1, 0.62, 0.1], [0.55, 0.2, 1], [0.15, 1, 0.5], [1, 0.16, 0.1]], any = list => list[Math.floor(rnd() * list.length)];
+  const nearPits = (i, s) => s === PITSIDE && [-14, -7, 0, 7, 14].some(k => PIT.has(mod(i + k))), ball_ = D.sphere, built = [];
+  if (ball_) { built.push([...ball_, 78]); const z = Math.min(...T.map(p => p[2])); ball(m, [ball_[0], z + 50, -ball_[1]], [68, 62, 68], [1, 1, 1], DISPLAY, 48, 28); }
+  const free = (i, s, d, half, deep) => [0, 1].every(b => [-1, 0, 1].every(a => { const p = side(i, s * (d + b * deep)); return trackDist(p[0] + TAN[i][0] * a * half, p[1] + TAN[i][1] * a * half) > WALL + 9; }));
+  for (const [step, back, tall] of [[9, 14, 1], [14, 75, 2]]) for (let i = 4; i < N; i += step) for (const s of [-1, 1]) {
+    const straight = [-24, -12, 0, 12, 24].every(k => Math.abs(CURVE[mod(i + k)]) < 0.003), half = 13 + rnd() * 9, deep = 18 + rnd() * 20, d = WALL + back + rnd() * 8;
+    const high = (8 + rnd() ** 2 * 40) * (straight ? 1.7 : 0.9) * tall, c = side(i, s * (d + deep / 2)), size = Math.hypot(half, deep / 2);
+    if (nearPits(i, s) || !free(i, s, d, half, deep) || (ball_ && Math.hypot(ball_[0] - c[0], ball_[1] - c[1]) < 270) || stands.some(q => Math.hypot(q[0] - c[0], q[1] - c[1]) < size + 34) || built.some(q => Math.hypot(q[0] - c[0], q[1] - c[1]) < size + q[2] - 6)) continue;
+    built.push([...c, size]);
+    const b = beside(i, s * d), wall = any([[0.3, 0.27, 0.24], [0.2, 0.22, 0.27], [0.34, 0.28, 0.2], [0.17, 0.17, 0.2]]), glow = any(neon);
+    box(b, -half, half, -6, high, 0, deep, wall, WINDOWS); box(b, -half - 0.3, half + 0.3, high, high + 0.9, -0.3, deep + 0.3, glow, GLOW);
+    if (rnd() < 0.5) box(b, -half - 0.25, half + 0.25, 4.2, 4.7, -0.4, 0, any(neon), GLOW);
+    if (rnd() < 0.4) { const x = half * (rnd() - 0.5), q = any(neon); box(b, x - 1.4, x + 1.4, high * 0.35, high * 0.9, -1.1, -0.1, q, GLOW); }
+    if (high > 45 && rnd() < 0.6) for (const x of [-half, half]) box(b, x - 0.35, x + 0.35, 0, high, -0.35, 0.35, glow, GLOW);
+  }
+  for (let i = 0; i < N; i += 11) {           // floodlights, on alternate sides
+    const s = i % 2 ? 1 : -1; if (nearPits(i, s)) continue;
+    const p = side(i, s * (WALL + 3)); if (trackDist(...p) < WALL + 1.5) continue;
+    const b = beside(i, s * (WALL + 3)); box(b, -0.14, 0.14, -2, 13, -0.14, 0.14, [0.35, 0.36, 0.38]); box(b, -1.5, 1.5, 12.6, 13.5, -0.5, -0.2, [1, 0.97, 0.9], GLOW);
+  }
+  for (let i = 3; i < N; i += 6) for (const s of [-1, 1]) {
+    const d = WALL + 5 + rnd() * 3, p = side(i, s * d); if (rnd() < 0.3 || nearPits(i, s) || trackDist(...p) < WALL + 3 || stands.some(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 34)) continue;
+    palm(m, p[0], T[i][2] - 1.5, -p[1]);
+  }
+}
+function palm(m, x, y, z) {
+  const high = 7 + rnd() * 4, lean = rnd() - 0.5, top = [x + lean, y + high, z + lean * 0.6];
+  tube(m, [[x, y - 1, z], [x + lean * 0.3, y + high * 0.5, z], top], [0.24, 0.17, 0.14], [0.33, 0.26, 0.18], PLAIN, 6);
+  for (let k = 0; k < 9; k++) {
+    const a = (k + rnd() * 0.5) * 0.7, dx = Math.cos(a), dz = Math.sin(a), at = (out, up, wide) => [top[0] + dx * out - dz * wide, top[1] + up, top[2] + dz * out + dx * wide];
+    for (const e of [-1, 1]) { m.quad(at(0, 0, 0), at(1.4, 0.5, 0), at(1.5, 0.15, e * 0.55), at(0.3, 0, e * 0.15), [0.13, 0.26, 0.1]); m.tri(at(1.4, 0.5, 0), at(3.1, -0.9, 0), at(1.5, 0.15, e * 0.55), [0.13, 0.26, 0.1]); }
+  }
 }
 function tree(m, x, y, z) {
   const s = 0.8 + rnd() * 0.7, g = 0.8 + rnd() * 0.35, bark = [0.27, 0.2, 0.14];
@@ -651,11 +701,13 @@ function buildHelm() {
 const HEAD = `#version 300 es
 precision highp float; precision highp sampler2DShadow;
 uniform vec3 sun;
+const bool night = ${CITY};
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
 float fbm(vec2 p) { return noise(p) * 0.53 + noise(p * 2.1 + 7.0) * 0.27 + noise(p * 4.3 + 3.0) * 0.13 + noise(p * 8.7) * 0.07; }
 vec3 sky(vec3 d) { float h = max(d.y, 0.0);
+  if (night) return mix(vec3(0.085, 0.055, 0.065), vec3(0.003, 0.005, 0.016), pow(h, 0.35));
   vec3 c = mix(vec3(0.56, 0.69, 0.82), vec3(0.10, 0.27, 0.62), pow(h, 0.55)); float s = max(dot(d, sun), 0.0);
   return c + vec3(1.0, 0.8, 0.55) * (0.18 * pow(s, 8.0) + 0.3 * pow(s, 90.0)); }
 vec3 film(vec3 c) { c *= 0.8; c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14); return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)); }
@@ -677,7 +729,7 @@ const SCENE = program(`in vec3 p; in vec3 n; in vec3 c; in float mat; uniform ma
   void main() { vec4 q = model * vec4(p, 1.0); at = q.xyz; no = mat3(model) * n; col = c; local = p; kind = int(mat + 0.5);
     sa = lightA * vec4(at + normalize(no) * 0.004, 1.0); sb = lightB * q; gl_Position = view * q; }`,
 `in vec3 at, no, col, local; in vec4 sa, sb; flat in int kind; out vec4 o;
-  uniform vec3 eye; uniform bool own; uniform float ground; uniform vec3 stripe; uniform sampler2DShadow mapA, mapB; uniform sampler2D dash, signs, rear;
+  uniform vec3 eye; uniform bool own; uniform float ground, time; uniform vec3 stripe; uniform sampler2DShadow mapA, mapB; uniform sampler2D dash, signs, rear;
   float lit(sampler2DShadow m, vec4 s, float bias) { vec3 q = s.xyz * 0.5 + 0.5; if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
     float t = 1.0 / float(textureSize(m, 0).x), v = 0.0; for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) v += texture(m, vec3(q.xy + vec2(i, j) * t, q.z - bias));
     vec2 e = smoothstep(0.42, 0.5, abs(q.xy - 0.5)); return mix(v / 9.0, 1.0, max(e.x, e.y)); }
@@ -688,6 +740,14 @@ const SCENE = program(`in vec3 p; in vec3 n; in vec3 c; in float mat; uniform ma
     if (kind == 14) { float side = step(0.5, col.x), u = fract(col.x * 1.9999); o = vec4(texture(rear, vec2((1.0 - u + side) * 0.5, 1.0 - col.y)).rgb * 0.92 + 0.02, 0.0); return; }
     vec3 ray = at - eye; float far = length(ray); ray /= far;
     vec3 n = normalize(no); if (dot(n, ray) > 0.0) n = -n;
+    if (kind >= 15) {      // things that shine by themselves
+      vec3 lamp = pow(col, vec3(2.2)) * 2.6;
+      if (kind == 15) { vec2 g = vec2(dot(at.xz, vec2(-n.z, n.x)) / 3.0, at.y / 3.3), f = fract(g), id = floor(g); float q = hash(id + floor(col.xy * 90.0)), far2 = smoothstep(150.0, 500.0, far);
+        float pane = step(0.18, f.x) * step(f.x, 0.82) * step(0.25, f.y) * step(f.y, 0.8) * step(0.52, q); pane = mix(pane, 0.17, far2);
+        vec3 tint = mix(vec3(1.0, 0.72, 0.4), vec3(0.75, 0.88, 1.0), step(0.85, hash(id + 5.0))); lamp = n.y > 0.5 ? vec3(0.02) : pow(col, vec3(2.2)) * (0.25 + 0.9 * exp(-max(at.y, 0.0) / 14.0)) + tint * pane * (0.35 + 0.9 * hash(id + 9.0)); }
+      else if (kind == 17) { vec3 w = normalize(no); float a = atan(w.z, w.x), v = sin(a * 3.0 + w.y * 6.0 + time * 0.5) + sin(w.y * 9.0 - time * 0.7 + sin(a * 2.0 + time * 0.3) * 2.0);
+        lamp = (0.5 + 0.5 * cos(v * 1.4 + time * 0.2 + vec3(0.0, 2.1, 4.2))); lamp = lamp * lamp * 1.5 + 0.05; }
+      o = vec4(film(mix(sky(normalize(vec3(ray.x, 0.02, ray.z))), lamp, exp(-far / 2400.0))), still); return; }
     vec3 base = pow(kind == 9 ? stripe : col, vec3(2.2)); float near = exp(-far / 30.0), mid = exp(-far / 160.0), gloss = 0.0, shine = 30.0;
     if (kind == 1) { float x = col.x, s = col.y, lane = step(0.95, col.z), corner = lane > 0.5 ? 0.0 : col.z, a = abs(x);
       float g = noise(at.xz * 42.0), stone = noise(at.xz * 95.0), patches = fbm(at.xz * 0.07), dust = fbm(at.xz * 0.9);
@@ -718,7 +778,7 @@ const SCENE = program(`in vec3 p; in vec3 n; in vec3 c; in float mat; uniform ma
     else if (kind == 13) { float weave = noise(local.xy * 420.0 + local.z * 300.0), fold = noise(local.xy * vec2(26.0, 34.0) + local.z * 30.0); base *= 0.72 + 0.28 * weave + 0.3 * fold; base += base * 0.5 * pow(1.0 - max(dot(-ray, n), 0.0), 3.0); }
     float s = own ? lit(mapA, sa, 0.0015) : lit(mapB, sb, 0.0012), d = dot(n, sun), hidden = own ? mix(0.28, 1.0, smoothstep(0.25, 0.85, at.y - ground)) : 1.0;
     d = kind == 4 ? max(d * 0.6 + 0.4, 0.0) * 0.8 : max(d, 0.0);
-    vec3 c = base * (vec3(2.7, 2.35, 1.9) * d * s + hidden * mix(vec3(0.19, 0.18, 0.15), vec3(0.38, 0.49, 0.68), n.y * 0.5 + 0.5));
+    vec3 c = base * ((night ? vec3(1.75, 1.8, 1.85) : vec3(2.7, 2.35, 1.9)) * d * s + hidden * (night ? mix(vec3(0.2, 0.17, 0.17), vec3(0.3, 0.31, 0.38), n.y * 0.5 + 0.5) : mix(vec3(0.19, 0.18, 0.15), vec3(0.38, 0.49, 0.68), n.y * 0.5 + 0.5)));
     if (gloss > 0.0) { vec3 v = reflect(ray, n); float f = gloss * (0.12 + 0.88 * pow(1.0 - max(dot(-ray, n), 0.0), 4.0));
       vec3 seen = mix(vec3(0.09, 0.1, 0.07), sky(v), smoothstep(-0.06, 0.05, v.y)); c = mix(c, seen, f * hidden * (kind == 3 || kind == 10 ? 0.8 : 0.35)); c += vec3(2.2, 1.95, 1.55) * gloss * pow(max(dot(v, sun), 0.0), shine) * s; }
     c = mix(sky(normalize(vec3(ray.x, 0.02, ray.z))), c, exp(-far / 2400.0));
@@ -727,6 +787,7 @@ const DEPTH = program(`in vec3 p; uniform mat4 light, model; void main() { gl_Po
 const HEAVEN = program(`out vec2 q; void main() { q = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(q, 1.0, 1.0); }`,
 `in vec2 q; out vec4 o; uniform vec3 right, up, ahead; uniform vec2 span;
   void main() { vec3 d = normalize(ahead + right * q.x * span.x + up * q.y * span.y), c = sky(d);
+    if (night) { vec3 g = floor(d * 260.0); if (d.y > 0.06) c += vec3(0.7) * step(0.9985, hash(g.xy + g.z * 7.3)) * smoothstep(0.05, 0.5, d.y); o = vec4(film(c), 0.0); return; }
     if (d.y > 0.0) { vec2 g = d.xz / (d.y + 0.12) * 1.3; float a = fbm(g), k = smoothstep(0.5, 0.78, a) * smoothstep(0.0, 0.14, d.y); float shade = fbm(g + sun.xz * 0.25);
       c = mix(c, mix(vec3(1.05, 1.03, 1.0), vec3(0.55, 0.61, 0.7), smoothstep(0.4, 0.8, shade)), k * 0.85); }
     c += vec3(4.0, 3.5, 2.6) * smoothstep(0.9994, 0.9998, dot(d, sun)); o = vec4(film(c), 0.3); }`);
@@ -751,7 +812,7 @@ const MY = [0.72, 0.04, 0.06];
 const arm = (() => { const m = mesh(); tube(m, [[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], [0.75, 0.95, 1.15], [0.55, 0.05, 0.06], CLOTH, 16); return upload(m.v); })();
 const MESH = { world: buildWorld().map(upload), me: upload(buildCar(MY, false)), rival: upload(buildCar(hex(D.rivalColour), true)), whole: upload(buildCar(MY, true)), helm: upload(buildHelm()), arm, front: upload(buildWheel(0.32)), rear: upload(buildWheel(0.4)) };
 
-const SUN = unit([0.5, 0.62, 0.42]);
+const SUN = unit(CITY ? [0.25, 0.95, 0.2] : [0.5, 0.62, 0.42]);
 const shadowMap = size => {
   const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
   for (const [k, v] of [["TEXTURE_COMPARE_MODE", "COMPARE_REF_TO_TEXTURE"], ["TEXTURE_MIN_FILTER", "LINEAR"], ["TEXTURE_MAG_FILTER", "LINEAR"], ["TEXTURE_WRAP_S", "CLAMP_TO_EDGE"], ["TEXTURE_WRAP_T", "CLAMP_TO_EDGE"]]) gl.texParameteri(gl.TEXTURE_2D, gl[k], gl[v]);
@@ -777,7 +838,7 @@ const copyOut = t => { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.fb); gl.bindFra
 const REAR = target(1024, 176, 2, false);
 const signTex = (() => {
   const c = document.createElement("canvas"), x = c.getContext("2d"); c.width = 1024; c.height = 512; x.textAlign = "center"; x.textBaseline = "middle"; x.font = "italic 900 96px system-ui";
-  [["IMOLA 2025", "#b3121a", "#fff"], ["DIGITAL TWIN", "#0d2350", "#fff"], ["LATE BRAKERS CLUB", "#f3f3f0", "#b3121a"], ["FLAT OUT", "#f2c500", "#15171b"]].forEach(([text, back, ink], k) => {
+  [[D.title.toUpperCase(), "#b3121a", "#fff"], ["DIGITAL TWIN", "#0d2350", "#fff"], ["LATE BRAKERS CLUB", "#f3f3f0", "#b3121a"], ["FLAT OUT", "#f2c500", "#15171b"]].forEach(([text, back, ink], k) => {
     x.fillStyle = back; x.fillRect(0, k * 128, 1024, 128); x.fillStyle = ink; x.fillText(text, 512, k * 128 + 68, 980); });
   const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D); return t;
 })();
@@ -845,7 +906,7 @@ function draw(dt) {
   }
   gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.useProgram(SCENE.p); const u = SCENE.u;
-  gl.uniformMatrix4fv(u.lightA, false, lightA); gl.uniformMatrix4fv(u.lightB, false, lightB); gl.uniform3fv(u.sun, SUN); gl.uniform1f(u.ground, car.at.z);
+  gl.uniformMatrix4fv(u.lightA, false, lightA); gl.uniformMatrix4fv(u.lightB, false, lightB); gl.uniform3fv(u.sun, SUN); gl.uniform1f(u.ground, car.at.z); gl.uniform1f(u.time, performance.now() / 1000 % 3600);
   ["mapA", "mapB", "dash", "signs", "rear"].forEach((name, k) => gl.uniform1i(u[name], k));
   [NEAR_SHADOW.tex, FAR_SHADOW.tex, dashTex, signTex, null].forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, t); });
   gl.activeTexture(gl.TEXTURE2); drawDash();

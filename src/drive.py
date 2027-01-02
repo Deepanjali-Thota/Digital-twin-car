@@ -17,6 +17,8 @@ from track_view import STEP_S, UNITS_PER_M, car_path
 
 SPACING_M = 4         # distance between track points
 SMOOTH_M = 6          # rounds off the straight pieces between position samples
+# Street tracks raced at night. The rough place of the Las Vegas Sphere, in metres from the middle of the track.
+CITY_TRACKS = {"Las Vegas": {"sphere": [435, 535]}}
 TEMPLATE = Path(__file__).with_name("drive.html")
 
 
@@ -111,8 +113,9 @@ def main():
     d = race.drivers[driver]
     compound, age = race._tyre(driver, int(lap["lap_number"]))
     sectors = [float(lap[f"duration_sector_{k}"]) for k in (1, 2, 3)]      # NaN when not published
+    circuit = race.session.get("circuit_short_name")
     data = {
-        "title": f"{race.session.get('circuit_short_name')} {race.session.get('year')}",
+        "title": f"{circuit} {race.session.get('year')}",
         "rival": d.get("name_acronym") or str(driver),
         "rivalName": d.get("last_name") or d.get("name_acronym") or f"car {driver}",
         "rivalColour": d.get("team_colour") or "888888",
@@ -123,6 +126,8 @@ def main():
         "track": track.round(2).tolist(),
         "pit": pit_lane(race, track, middle, driver),
         "grid": grid_spots(race, track, middle),
+        "city": circuit in CITY_TRACKS,
+        **CITY_TRACKS.get(circuit, {}),
     }
     blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     out = folder / "drive.html"
