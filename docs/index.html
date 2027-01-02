@@ -85,6 +85,7 @@
         <dt>Steer</dt><dd>Tilt your hands, like turning a wheel</dd>
         <dt>Accelerate</dt><dd>Open your right hand</dd>
         <dt>Brake</dt><dd>Open your left hand</dd>
+        <dt>Reverse</dt><dd>Stop, then keep your left hand open</dd>
         <dt>Roll</dt><dd>Keep both hands closed</dd>
         <dt>Look</dt><dd>Turn your head</dd>
         <dt>Reset</dt><dd>Hold your hands and head straight, press <kbd>C</kbd></dd>
@@ -96,6 +97,7 @@
         <dt>Steer</dt><dd><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dd>
         <dt>Accelerate</dt><dd><kbd>&uarr;</kbd></dd>
         <dt>Brake</dt><dd><kbd>&darr;</kbd></dd>
+        <dt>Reverse</dt><dd>Stop, then keep holding <kbd>&darr;</kbd></dd>
         <dt>Pause</dt><dd><kbd>P</kbd></dd>
       </dl>
       <h2>Tyres</h2>
@@ -112,7 +114,7 @@
   <p><button id="start">Start</button> or press accelerate</p>
   <table>
     <tr><td><kbd>&uarr;</kbd> or <kbd>W</kbd></td><td>Accelerate</td></tr>
-    <tr><td><kbd>&darr;</kbd> or <kbd>S</kbd></td><td>Brake</td></tr>
+    <tr><td><kbd>&darr;</kbd> or <kbd>S</kbd></td><td>Brake. Keep holding it once you've stopped to reverse</td></tr>
     <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> or <kbd>A</kbd> <kbd>D</kbd></td><td>Steer</td></tr>
     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>New soft, medium or hard tyres</td></tr>
     <tr><td><kbd>H</kbd></td><td>Steering help on or off</td></tr>
@@ -178,7 +180,7 @@ const car = {};
 function place(s) {      // stand still on the track, s metres round
   s = ((s % LEN) + LEN) % LEN;
   let i = 0; while (S[i + 1] <= s) i++;
-  Object.assign(car, { x: T[i][0], y: T[i][1], head: Math.atan2(TAN[i][1], TAN[i][0]), v: 0, steer: 0, wheel: 0, gas: 0, brake: 0, slide: 0, i });
+  Object.assign(car, { x: T[i][0], y: T[i][1], head: Math.atan2(TAN[i][1], TAN[i][0]), v: 0, steer: 0, wheel: 0, gas: 0, brake: 0, slide: 0, held: 0, i });
   car.at = locate(car.x, car.y, i);
 }
 
@@ -219,7 +221,7 @@ function laneCurve() {
   return 2 * Math.sin(angle) / reach * Math.min(1, car.v / 8);
 }
 
-// One physics step. input: gas and brake 0..1, steer -1 (right) .. 1 (left)
+// One physics step, in three parts: pedals and wheel, the car's own movement, then walls and laps. input: gas and brake 0..1, steer -1 (right) .. 1 (left)
 function step(input, dt) {
   const ramp = (now, want, up, down) => now + clamp(want - now, -down * dt, up * dt);
   car.gas = ramp(car.gas, input.gas, 4, 8);
@@ -229,6 +231,22 @@ function step(input, dt) {
   const rate = input.analog ? 12 : feel.quick * (turning ? 3.4 - 1.6 * Math.min(1, car.v / 75) : 6);
   car.steer = ramp(car.steer, input.steer, rate, rate);
 
+  if (backing(input, dt)) reverse(dt); else forwards(dt);
+  stayInside(dt);
+}
+// Reverse: stop, then keep braking. The speed is below zero while the car goes backwards.
+function backing(input, dt) {
+  car.held = car.v < 0.05 && input.brake > 0.5 ? car.held + dt : 0;
+  return car.v < 0 || car.held > 0.6;
+}
+function reverse(dt) {
+  const pull = car.gas > 0.05 ? 14 * car.gas : car.brake > 0.05 ? 0 : 3;      // accelerate to stop, or let go to roll to a stop
+  car.v = pull ? Math.min(0, car.v + pull * dt) : Math.max(-9, car.v - 4.5 * car.brake * dt);
+  car.wheel = car.steer; car.slide = 0;
+  car.head += car.v * car.steer * Math.tan(0.35) / CAR.wheelbase * dt;
+  useTyres(0, 0, 0, -car.v * dt, dt);
+}
+function forwards(dt) {
   const off = Math.abs(car.at.lat) > ROAD + 1.5 && !inPits(car.at), g = 9.81, v = car.v;
   const maxAcc = CAR.grip * tyreGrip() * (off ? 0.5 : 1) * (g + CAR.downforce * v * v / CAR.mass);   // all the tyres can give
   // Full steering asks for a little more than the tyres can give at this speed.
@@ -249,6 +267,8 @@ function step(input, dt) {
   car.v = Math.max(0, v + along * dt);
   useTyres(v > 1 ? lateral : 0, push, Math.min(slow, v / dt), car.v * dt, dt);
   if (v > 0.1) car.head += (Math.abs(want) > side ? lateral / v : v * curve) * dt;
+}
+function stayInside(dt) {
   car.x += Math.cos(car.head) * car.v * dt;
   car.y += Math.sin(car.head) * car.v * dt;
 
@@ -260,7 +280,8 @@ function step(input, dt) {
     const [x, y] = side_(at, limit), dir = Math.atan2(TAN[at.i][1], TAN[at.i][0]);
     const angle = Math.atan2(Math.sin(car.head - dir), Math.cos(car.head - dir));
     car.x = x; car.y = y;
-    if (angle * out > 0) { car.v = Math.max(0, car.v * Math.max(0, Math.cos(angle)) - 6 * dt); car.head -= angle * Math.min(1, 6 * dt); }
+    if (car.v < 0) { if (angle * out < 0) car.v = 0; }
+    else if (angle * out > 0) { car.v = Math.max(0, car.v * Math.max(0, Math.cos(angle)) - 6 * dt); car.head -= angle * Math.min(1, 6 * dt); }
     at = locate(x, y, at.i);
   }
   let ds = at.s - car.at.s;
@@ -850,14 +871,14 @@ function draw(dt) {
 
 // ---------- the screen on the steering wheel ----------
 const GEARS = [0, 26, 37, 48, 59, 70, 80, 89, 200];      // m/s where each gear ends
-function engine() { let g = 1; while (car.v > GEARS[g]) g++; const lo = g === 1 ? 0 : GEARS[g - 1] * 0.68; return { gear: g, revs: clamp((car.v - lo) / (Math.min(GEARS[g], 98) - lo), 0.12, 1) }; }
+function engine() { const v = Math.abs(car.v); let g = 1; while (v > GEARS[g]) g++; const lo = g === 1 ? 0 : GEARS[g - 1] * 0.68; return { gear: g, revs: clamp((v - lo) / (Math.min(GEARS[g], 98) - lo), 0.12, 1) }; }
 const dash = document.createElement("canvas"), dc = dash.getContext("2d"), dashTex = gl.createTexture(); dash.width = 576; dash.height = 420;
 function drawDash() {
   const c = dc, { gear, revs } = engine();
   c.fillStyle = "#04060a"; c.fillRect(0, 0, 576, 420);
   for (let k = 0; k < 12; k++) { c.fillStyle = revs * 12 > k + 0.5 ? (k < 5 ? "#2fff5a" : k < 9 ? "#ff3424" : "#4a9dff") : "#1b1f27"; c.beginPath(); c.arc(46 + k * 44, 34, 16, 0, 7); c.fill(); }
-  c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#fff"; c.font = "800 220px system-ui"; c.fillText(car.v < 0.5 && !car.gas ? "N" : gear, 288, 185);
-  c.font = "700 74px system-ui"; c.fillText(Math.round(car.v * 3.6), 288, 335); c.font = "500 26px system-ui"; c.fillStyle = "#9aa6b8"; c.fillText("km/h", 288, 390);
+  c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#fff"; c.font = "800 220px system-ui"; c.fillText(car.v < 0 ? "R" : car.v < 0.5 && !car.gas ? "N" : gear, 288, 185);
+  c.font = "700 74px system-ui"; c.fillText(Math.round(Math.abs(car.v) * 3.6), 288, 335); c.font = "500 26px system-ui"; c.fillStyle = "#9aa6b8"; c.fillText("km/h", 288, 390);
   c.font = "700 40px system-ui"; c.fillStyle = gap === null ? "#9aa6b8" : gap > 0 ? "#ff8a7d" : "#6df08c"; c.fillText(gap === null ? "-" : (gap >= 0 ? "+" : "-") + Math.abs(gap).toFixed(2), 110, 200);
   c.fillStyle = "#1b1f27"; c.fillRect(30, 260, 26, 140); c.fillRect(520, 90, 26, 310); c.fillStyle = "#ff3b30"; c.fillRect(30, 400 - 140 * car.brake, 26, 140 * car.brake); c.fillStyle = "#2fdc5a"; c.fillRect(520, 400 - 310 * car.gas, 26, 310 * car.gas);
   gl.bindTexture(gl.TEXTURE_2D, dashTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, dash); gl.generateMipmap(gl.TEXTURE_2D);
@@ -1075,7 +1096,7 @@ function readHands(hands, aspect, now) {
   }
   // Holding the wheel only steers. Like the pedals: open your right hand to accelerate, your left to brake.
   cam.brake = !cam.learning && fresh(left) && left.open ? 1 : 0; cam.gas = !cam.learning && !cam.brake && fresh(right) && right.open ? 1 : 0;
-  const pedal = cam.gas ? "Accelerating" : cam.brake ? "Braking" : "Rolling", turned = Math.round(100 * Math.abs(cam.steer));
+  const pedal = cam.gas ? "Accelerating" : cam.brake ? (running && car.v < 0 ? "Reversing" : "Braking") : "Rolling", turned = Math.round(100 * Math.abs(cam.steer));
   $("camText").textContent = cam.learning ? (both ? "Hold still..." : "Hold both hands up, with the wheel straight")
     : !fresh(right) && !fresh(left) ? "I can't see your hands" : both ? pedal : `${pedal}. I can't see your ${fresh(right) ? "left" : "right"} hand`;
   $("turnText").textContent = turned < 3 ? "Straight" : `${cam.steer > 0 ? "Left" : "Right"} ${turned}%`;
