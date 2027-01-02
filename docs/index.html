@@ -119,6 +119,7 @@
     <tr><td><kbd>R</kbd></td><td>Put the car back on the track</td></tr>
     <tr><td><kbd>Enter</kbd></td><td>Start again from the beginning</td></tr>
     <tr><td><kbd>M</kbd></td><td>Sound on or off</td></tr>
+    <tr><td><kbd>F</kbd></td><td>Full screen on or off</td></tr>
     <tr><td><kbd>P</kbd></td><td>Pause</td></tr>
     <tr><td><kbd>C</kbd></td><td>Webcam: hold your hands and head straight, then press</td></tr>
   </table>
@@ -947,6 +948,7 @@ addEventListener("keydown", e => {
   else if (e.code === "KeyH") setHelp(!feel.help);
   else if (/^Digit[123]$/.test(e.code)) choose(Object.keys(TYRES)[e.code[5] - 1]);
   else if (e.code === "KeyM") muted = !muted;
+  else if (e.code === "KeyF") (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())?.catch(() => {});
   else if (e.code === "KeyP") run(!running);
 });
 addEventListener("keyup", e => held.delete(e.code));
