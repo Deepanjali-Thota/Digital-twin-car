@@ -202,6 +202,8 @@ function useTyres(lateral, push, slow, ds, dt) {      // lateral: + is a left tu
   tyre.wear = Math.min(1, tyre.wear + TYRES[tyre.kind].wear * ds / LEN * (0.55 + 0.035 * side + 2 * car.slide));
 }
 let clock, lapStart, progress, clean, laps = 0, lastLap = null, best = null, gap = null;
+const BEST = `drive-best-${D.title}`;      // your best lap stays in this browser between visits
+try { const old = JSON.parse(localStorage.getItem(BEST)); if (old && old.time > 0) best = { time: +old.time, clean: !!old.clean }; } catch {}
 function restart() { place(-150); fit(tyre.kind); clock = 0; lapStart = null; progress = -150; clean = true; laps = 0; gap = null; }
 
 // Steering help: the turn that keeps the car where it is across the road. You add the rest.
@@ -271,7 +273,9 @@ function step(input, dt) {
   } else if (lapStart !== null && progress >= LEN) {
     const crossed = clock - dt * (progress - LEN) / (progress - was);
     laps++; lastLap = { time: crossed - lapStart, clean };      // every lap counts; a clean one always beats a * one
-    if (best === null || (clean !== best.clean ? clean : lastLap.time < best.time)) best = lastLap;
+    if (best === null || (clean !== best.clean ? clean : lastLap.time < best.time)) {
+      best = lastLap; try { localStorage.setItem(BEST, JSON.stringify(best)); } catch {}
+    }
     say(`Lap ${laps} done: ${fmt(lastLap.time)}${clean ? "" : " *"}`, 5);
     lapStart = crossed; progress -= LEN; clean = true;
   }
